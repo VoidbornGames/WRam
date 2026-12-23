@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Per commit: a run with a frozen machine cannot be cancelled and would block
+  # the next one.
+  group: ci-${{ github.sha }}
 
 jobs:
   build:
@@ -58,7 +59,7 @@ jobs:
     name: Kernel ${{ matrix.test }} on ${{ matrix.os }} (${{ matrix.attempt }})
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Continue'
 if (-not $env:CI) { throw 'Refusing to run outside CI.' }
 $log = Join-Path $env:RUNNER_TEMP 'kernel.log'
+$dump = Join-Path $env:RUNNER_TEMP 'stall.dmp'
 
 function Step([string]$what, [scriptblock]$body, [switch]$MayFail) {
     "=== $what" | Tee-Object $log -Append
@@ -57,12 +58,12 @@ try {
         # The swap test without WRam: tells our faults from the machine's.
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
         Step 'ordinary pagefile' { & "$Tests\wramtest.exe" pagefile 8152 }
-        Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 }
+        Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 $dump }
     } else {
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
         if ($Test -eq 'swap') { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 } }
         else { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 --limit 768 } } # must overflow heavily
-        Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 }
+        Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 $dump }
         Step 'boot service' {
             sc.exe start WRamSvc; $global:LASTEXITCODE = 0
             Start-Sleep 5
@@ -78,6 +79,17 @@ try {
     Step 'status' { & "$Package\wramctl.exe" status }
 } catch { $failure = "$_"; "FAILED: $failure" | Tee-Object $log -Append }
 
+if ((Test-Path $dump) -and (Get-Item $dump).Length) {
+    # Read the kernel dump of a stalled machine right here; it is too large, and
+    # too full of the machine's memory, to upload.
+    Step 'kernel dump of the stall' {
+        "dump size: $([int]((Get-Item $dump).Length / 1MB)) MB"
+        $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+        if (-not (Test-Path $cdb)) { 'cdb is not installed'; return }
+        $env:_NT_SYMBOL_PATH = "srv*$env:RUNNER_TEMP\symbols*https://msdl.microsoft.com/download/symbols;$Package"
+        & $cdb -z $dump -c '!vm 1; !running -ti; !stacks 2 wram; !stacks 2 storport; !stacks 2 nt!Mi; !process 0 17 wramtest.exe; !process 4 7; !locks; q'
+    } -MayFail
+}
 if ($failure) {
     Step 'device' { pnputil /enum-devices /class SCSIAdapter } -MayFail
     Step 'setup log' { Get-Content C:\Windows\INF\setupapi.dev.log -Tail 60 } -MayFail

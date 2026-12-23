@@ -2,6 +2,7 @@
 //   wramtest raw SECONDS       random I/O straight to the WRam disk (which must be blank)
 //   wramtest swap MB SECONDS   commit MB of memory, keep rewriting and checking all of it
 #include "../tools/wramlib.h"
+#include "recorder.h"
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -108,8 +109,10 @@ static int raw(int seconds)
     return 0;
 }
 
-static int swap_test(uint64_t mb, int seconds)
+static int swap_test(uint64_t mb, int seconds, const char *dump_path)
 {
+    start_recorder(dump_path);
+    Progress *progress = open_progress();
     uint64_t pages = mb * 256;
     auto *mem = (uint64_t *)VirtualAlloc(nullptr, pages * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!mem) die(GetLastError(), L"cannot commit %llu MB", mb);
@@ -138,17 +141,18 @@ static int swap_test(uint64_t mb, int seconds)
     for (unsigned w = 0; w < n; w++)
         t.emplace_back([&, w] {
             uint64_t first = w * each, count = w == n - 1 ? pages - first : each, s = w + 77;
-            for (uint64_t i = first; i < first + count; i++) { gen[i] = 1; fill(mem + i * 512, i, 1); written++; }
+            for (uint64_t i = first; i < first + count; i++) { gen[i] = 1; fill(mem + i * 512, i, 1); written++; InterlockedIncrement64(&progress->pages); }
             if (++filled == n) { until = GetTickCount64() + seconds * 1000ull; printf("swap: filled\n"); print_status(); }
             while (!until) Sleep(10);
             while (GetTickCount64() < until) { // random runs: verify, and rewrite a third
                 uint64_t at = first + rng(s) % count;
                 for (uint64_t i = at; i < at + 64 && i < first + count; i++) {
                     check(mem + i * 512, i, gen[i], "swap");
+                    InterlockedIncrement64(&progress->pages);
                     if (rng(s) % 3 == 0) fill(mem + i * 512, i, ++gen[i]);
                 }
             }
-            for (uint64_t i = first; i < first + count; i++) check(mem + i * 512, i, gen[i], "swap final");
+            for (uint64_t i = first; i < first + count; i++) { check(mem + i * 512, i, gen[i], "swap final"); InterlockedIncrement64(&progress->pages); }
         });
     for (auto &x : t) x.join();
     printf("swap: %llu page checks, no corruption\n", g_checked.load());
@@ -188,7 +192,8 @@ int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "pagefile")) return add_pagefile(strtoull(argv[2], nullptr, 10));
     if (argc == 3 && !strcmp(argv[1], "raw")) return raw(atoi(argv[2]));
-    if (argc == 4 && !strcmp(argv[1], "swap")) return swap_test(strtoull(argv[2], nullptr, 10), atoi(argv[3]));
+    if (argc >= 4 && !strcmp(argv[1], "swap")) return swap_test(strtoull(argv[2], nullptr, 10), atoi(argv[3]), argc > 4 ? argv[4] : nullptr);
+    if (argc >= 3 && !strcmp(argv[1], "recorder")) return recorder(strtoul(argv[2], nullptr, 10), argc > 3 ? argv[3] : nullptr);
     printf("usage: wramtest raw SECONDS | swap MB SECONDS\n");
     return 2;
 }

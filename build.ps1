@@ -33,7 +33,7 @@ try {
     Invoke-Tool cl ($common + '/wd4127', '/wd4702', '/fsanitize=address', '/D_CRT_SECURE_NO_WARNINGS', 'tests\core_test.c', 'core\wram_codec.c', "/Fe$out\tests\core_test_asan.exe" + '/link', '/INCREMENTAL:NO')
     $cpp = $common + '/std:c++17', '/EHsc', '/MT', '/guard:cf', '/DUNICODE', '/D_UNICODE', '/D_CRT_SECURE_NO_WARNINGS'
     Invoke-Tool cl ($cpp + 'tools\wramctl.cpp', 'tools\wramlib.cpp', "/Fe$out\wram\wramctl.exe" + $link)
-    Invoke-Tool cl ($cpp + 'tests\wramtest.cpp', 'tools\wramlib.cpp', "/Fe$out\tests\wramtest.exe" + $link)
+    Invoke-Tool cl ($cpp + 'tests\wramtest.cpp', 'tests\recorder.cpp', 'tools\wramlib.cpp', "/Fe$out\tests\wramtest.exe" + $link)
 
     if ($SkipDriver) { return }
 
