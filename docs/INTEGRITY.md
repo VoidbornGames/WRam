@@ -22,7 +22,7 @@ better than silent corruption.
 | Other users reading swapped memory | Only SYSTEM and administrators may read the overflow file. |
 | A slow drive and a disk reset | A reset completes only once no older request can still touch its buffer. |
 | WRam's own allocator records damaged | The machine is stopped (bugcheck `0x5752414D`) rather than risk overwriting another page. |
-| Sleep, hibernation, driver stop | Memory is released only when the device is removed, never on a power change. |
+| Sleep, driver stop | Memory is released only when the device is removed, never on a power change. |
 | Removing WRam while Windows is swapping to it | `wramctl uninstall` refuses until after a reboot. |
 | Files saved to the disk by mistake | The volume has no drive letter and is labelled `WRAM-VOLATILE`. |
 | Formatting the wrong disk | A disk is touched only if its identity strings match, our driver answers behind it, **and** its first 1 MB is all zeros. |
@@ -35,6 +35,9 @@ better than silent corruption.
 - **Checksum collisions.** Random damage has about a 1 in 2^64 chance of matching.
 - **A failing overflow drive.** If a page cannot be read back, the program that
   owns it crashes, as with a normal pagefile.
+- **Hibernation and Fast Startup.** Not shown to work: in the one test that got as
+  far as resuming, Windows started afresh and the session was lost. `wramctl
+  install` turns both off. Sleep has not been tested.
 - **Loss of power.** The contents are RAM and vanish. That is harmless for swap,
   which is why WRam should hold nothing else.
 
@@ -55,6 +58,6 @@ CI runs all of this on every push:
   rewriting and checking all of it while Windows swaps to WRam.
 - **`swap-tight`**: the same with less RAM allowed than the data needs, so that WRam
   overflows while Windows is swapping to it.
-- **Windows 10 VM**: hibernating in the middle of heavy swapping, a Fast Startup
-  shutdown, and uninstalling, each followed by a check of all data or leftovers.
-  The full Driver Verifier has also been run there, but is not part of every run.
+- **Windows 10 VM**: installing, a restart, a shutdown and uninstalling, with heavy
+  swapping and a check of all data after each start. The full Driver Verifier has
+  also been run there, but is not part of every run.

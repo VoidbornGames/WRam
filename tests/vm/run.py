@@ -3,7 +3,7 @@
 usage: run.py WINDOWS_ISO PAYLOAD_DIR WORK_DIR
 
 PAYLOAD_DIR holds the WRam package, wramtest.exe, guest.ps1 and autounattend.xml.
-Restarts the VM whenever it switches itself off, which is how it hibernates.
+Restarts the VM whenever it switches itself off.
 """
 import json
 import os
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-TOTAL_MINUTES = 100
+TOTAL_MINUTES = 80
 SILENT_MINUTES = 30  # a swamped guest can be quiet for long, but not this long
 INSTALL_MINUTES = 12  # normally 3 to 5; after that, start over
 
@@ -88,12 +88,9 @@ while result is None:
         sys.stdout.write(log[printed:])
         sys.stdout.flush()
         printed, last_output = len(log), time.time()
-    # Each of these must have switched the machine off, or it proved nothing.
-    # Results are printed more than once, so count different lines.
-    offs = len({line for line in log.splitlines() if line.startswith("HIBERNATION ") and line.endswith(" : ok")})
-    offs += "##### phase fast-startup" in log
-    if "VM-PASS" not in log and "VM-FAIL" not in log and offs > boots - 1:
-        result = f"the guest reports {offs} power-offs, but there were only {boots - 1}"
+    # The shutdown must have switched the machine off, or it proved nothing.
+    if "##### phase switched-off" in log and boots < 2:
+        result = "the shutdown did not switch the VM off"
     elif "VM-PASS" in log:
         result = ""
     elif "VM-FAIL" in log:

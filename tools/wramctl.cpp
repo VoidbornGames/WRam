@@ -258,23 +258,50 @@ static std::vector<Proc> processes()
     return v;
 }
 
-// Asks Windows whether its own memory compression is on. The setting has no
-// documented C API, and the "Memory Compression" process says little: it can be
-// missing or empty while the feature is on. Returns 1, 0, or -1 if unknown.
-static int native_compression()
+// Runs a program from System32 without a window. Returns its exit code, or -1.
+static int run_system(const std::wstring &program, const std::wstring &arguments)
 {
     wchar_t dir[MAX_PATH];
     if (!GetSystemDirectoryW(dir, MAX_PATH)) return -1;
-    std::wstring cmd = L"\"" + std::wstring(dir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive "
-                       L"-Command \"try { exit 10 + [int](Get-MMAgent -ErrorAction Stop).MemoryCompression } catch { exit 1 }\"";
+    std::wstring cmd = L"\"" + std::wstring(dir) + L"\\" + program + L"\" " + arguments;
     STARTUPINFOW si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return -1;
     CloseHandle(pi.hThread);
     Handle process(pi.hProcess);
-    DWORD code = 1;
+    DWORD code;
     if (WaitForSingleObject(process, 30000) != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code)) return -1;
+    return (int)code;
+}
+
+// Asks Windows whether its own memory compression is on. The setting has no
+// documented C API, and the "Memory Compression" process says little: it can be
+// missing or empty while the feature is on. Returns 1, 0, or -1 if unknown.
+static int native_compression()
+{
+    int code = run_system(L"WindowsPowerShell\\v1.0\\powershell.exe",
+                          L"-NoProfile -NonInteractive -Command \"try { exit 10 + [int](Get-MMAgent -ErrorAction Stop).MemoryCompression } catch { exit 1 }\"");
     return code == 11 ? 1 : code == 10 ? 0 : -1;
+}
+
+// Hibernation, which Fast Startup is built on, has not been shown to work with
+// WRam: in the one test that got as far as resuming, the session was lost.
+static bool hibernation_on()
+{
+    // HibernateEnabled is missing until somebody changes the setting; until then
+    // the default counts. If both are missing, assume the unsafe answer.
+    static const wchar_t KEY[] = L"SYSTEM\\CurrentControlSet\\Control\\Power";
+    return get_dword(KEY, L"HibernateEnabled", get_dword(KEY, L"HibernateEnabledDefault", 1)) != 0;
+}
+
+static void hibernation_off()
+{
+    if (!hibernation_on()) return;
+    if (run_system(L"powercfg.exe", L"/hibernate off") != 0 || hibernation_on())
+        die(0, L"cannot turn off hibernation. Run \"powercfg /hibernate off\" and try again");
+    set_dword(DRV_KEY, L"RestoreHibernation", 1);
+    wprintf(L"Turned off hibernation and Fast Startup, which are not safe with WRam yet.\n"
+            L"Uninstalling WRam turns them back on.\n\n");
 }
 
 static uint64_t native_compression_bytes() // RAM its store uses now
@@ -495,6 +522,7 @@ static void cmd_install(Options o)
                                  (DWORD)(o.overflow.size() + 1) * sizeof(wchar_t));
     if (re) die(re, L"cannot save the settings");
 
+    if (!o.no_swap) hibernation_off();
     set_dword(DRV_KEY, WRAM_REG_DISK_MB, o.disk);
     set_dword(DRV_KEY, WRAM_REG_LIMIT_MB, o.limit);
     set_dword(DRV_KEY, WRAM_REG_RESERVE_MB, o.reserve);
@@ -560,7 +588,12 @@ static void cmd_uninstall()
         ExitProcess(ERROR_SUCCESS_REBOOT_REQUIRED);
     }
     std::wstring drive = overflow_drive();
+    bool restore = get_dword(DRV_KEY, L"RestoreHibernation", 0) != 0;
     bool reboot = remove_devices();
+    if (restore && run_system(L"powercfg.exe", L"/hibernate on") == 0) {
+        set_dword(DRV_KEY, L"RestoreHibernation", 0);
+        wprintf(L"Turned hibernation and Fast Startup back on.\n");
+    }
     if (!drive.empty() && !DeleteFileW(overflow_file(drive).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
         wprintf(L"Delete %ls yourself after a reboot.\n", overflow_file(drive).c_str());
     wprintf(reboot ? L"Removed; reboot to finish.\n" : L"Removed.\n");
@@ -653,6 +686,10 @@ int wmain(int argc, wchar_t **argv)
     else if (cmd == L"start") { DWORD e = start_swap(10000); if (e) die(e, L"cannot start swapping"); print_status(); }
     else if (cmd == L"status") {
         print_status();
+        Disk d;
+        if (find_disk(d) && hibernation_on())
+            wprintf(L"WARNING: hibernation is on, which is not safe with WRam yet: you could lose open work.\n"
+                    L"         Turn it off with: powercfg /hibernate off\n");
         int on = native_compression();
         wprintf(L"Windows' own memory compression: %ls\n", on == 1 ? L"on" : on == 0 ? L"off" : L"unknown");
     }
