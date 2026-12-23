@@ -48,8 +48,9 @@ try {
     $pkg = "$out\wram"
 
     # /kernel forbids anything unsafe in a driver; the image is entirely
-    # non-paged. 4324 and 4201 come from the WDK headers.
-    Invoke-Tool cl @('/nologo', '/c', '/kernel', '/W4', '/WX', '/wd4324', '/wd4201', '/wd4127', '/O2', '/Oi', '/Zi', '/GS', '/guard:cf', '/Gz', '/GF', '/Gy',
+    # non-paged. 4324 and 4201 come from the WDK headers; 4702 is the code after a
+    # bugcheck, which the user-mode build does reach.
+    Invoke-Tool cl @('/nologo', '/c', '/kernel', '/W4', '/WX', '/wd4324', '/wd4201', '/wd4127', '/wd4702', '/O2', '/Oi', '/Zi', '/GS', '/guard:cf', '/Gz', '/GF', '/Gy',
         '/D_AMD64_', '/D_WIN64', '/DAMD64', '/DNTDDI_VERSION=0x0A000008', '/D_WIN32_WINNT=0x0A00', '/DWINVER=0x0A00', '/DNDEBUG',
         "/external:I$inc\km\crt", "/external:I$inc\km", "/external:I$inc\shared", '/external:W0',
         "/Fo$obj\", "/Fd$obj\driver.pdb", 'driver\wram.c', 'core\wram_core.c', 'core\wram_codec.c')
