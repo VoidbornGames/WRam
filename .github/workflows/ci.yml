@@ -125,10 +125,23 @@ jobs:
           sudo chmod 666 /dev/kvm
           mkdir work
           df -h . ; free -g
+      # Only this repository's workflows can read the cache; it is not a download.
+      - uses: actions/cache@v4
+        id: iso
+        with:
+          path: windows.iso
+          key: windows-iso-${{ env.ISO_SHA256 }}
       - name: Download Windows from Microsoft
+        if: steps.iso.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o windows.iso "$ISO_URL"
-          echo "$ISO_SHA256  windows.iso" | sha256sum -c
+          # Below 10 MB/s for 30 s, reconnect and go on from where it stopped.
+          for try in $(seq 20); do
+            curl -fsSL -C - --speed-limit 10000000 --speed-time 30 -o windows.iso "$ISO_URL" && break
+            echo "try $try stopped at $(stat -c %s windows.iso 2>/dev/null || echo 0) bytes"
+            sleep 3
+          done
+      - name: Check the image
+        run: echo "$ISO_SHA256  windows.iso" | sha256sum -c
       - name: Install Windows and test WRam in it
         run: |
           cp tests/vm/guest.ps1 tests/vm/autounattend.xml payload/
