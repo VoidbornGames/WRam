@@ -12,9 +12,9 @@ import subprocess
 import sys
 import time
 
-TOTAL_MINUTES = 70
+TOTAL_MINUTES = 100
 SILENT_MINUTES = 30  # a swamped guest can be quiet for long, but not this long
-INSTALL_MINUTES = 15  # normally 3 to 5; after that, start over once
+INSTALL_MINUTES = 12  # normally 3 to 5; after that, start over
 
 iso, payload, work = (os.path.abspath(p) for p in sys.argv[1:4])
 os.makedirs(f"{work}/screens", exist_ok=True)
@@ -68,7 +68,7 @@ def show_screen():
 
 start = last_output = time.time()
 log, printed, boots, result = "", 0, 0, None
-last_look, reinstalled = start, False
+last_look, installed_at, reinstalls = start, start, 0
 vm = None
 while result is None:
     if vm is None or vm.poll() is not None:
@@ -105,18 +105,25 @@ while result is None:
     if time.time() - max(last_output, last_look) > 4 * 60:
         last_look = time.time()
         show_screen()
-    if not log and not reinstalled and time.time() - start > INSTALL_MINUTES * 60:
-        print("[host] Windows did not come up; installing it again", flush=True)
-        reinstalled = True
+    # Faults of the VM, not of WRam, which is not installed at either point.
+    never_up = not log and time.time() - installed_at > INSTALL_MINUTES * 60
+    if (never_up or "VM-UNSTABLE" in log) and not result:
+        if reinstalls == 2:
+            result = "the VM is too unstable to test anything"
+            break
+        reinstalls += 1
+        print(f"[host] installing Windows again ({reinstalls} of 2)", flush=True)
         vm.kill()
         vm.wait()
-        vm, boots = None, 0
+        vm, boots, printed, log = None, 0, 0, ""
+        open(serial, "w").close()
         blank_disk()
+        installed_at = last_output = last_look = time.time()
         continue
     if result or int(time.time() - start) % 120 < 5:
         screenshot(f"{int(time.time() - start) // 60:03d}min")
 
-if vm.poll() is None:
+if vm and vm.poll() is None:
     vm.kill()
 report = log.strip()[-3500:] + (f"\n[host] FAILED: {result}" if result else "\n[host] passed")
 report = report.replace("%", "%25").replace("\r", "").replace("\n", "%0A")

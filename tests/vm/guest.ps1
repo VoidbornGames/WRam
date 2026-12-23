@@ -47,6 +47,24 @@ function Wait-Swap {
     Fail 'swap did not come back by itself after boot'
 }
 
+# Where the drivers are in memory, so that a crash address in the next report can
+# be matched to one of them.
+function Show-Drivers {
+    Add-Type -Namespace W -Name Drv -MemberDefinition @'
+[DllImport("psapi.dll", SetLastError = true)] public static extern bool EnumDeviceDrivers([Out] long[] a, int size, out int needed);
+[DllImport("psapi.dll", CharSet = CharSet.Unicode)] public static extern int GetDeviceDriverBaseNameW(long a, System.Text.StringBuilder s, int n);
+'@
+    $list = New-Object long[] 1024
+    $need = 0
+    if (-not [W.Drv]::EnumDeviceDrivers($list, 8192, [ref]$need)) { return }
+    $all = foreach ($a in $list[0..([math]::Min(1023, $need / 8 - 1))]) {
+        $s = New-Object Text.StringBuilder 260
+        [void][W.Drv]::GetDeviceDriverBaseNameW($a, $s, 260)
+        '{0}={1:x}' -f $s, $a
+    }
+    Say "drivers: $($all -join ' ')"
+}
+
 # ---- hibernation -----------------------------------------------------------
 
 function Show-PowerEvents([datetime]$since) {
@@ -103,7 +121,16 @@ Say "##### phase $phase"
 $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 
 $crash = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting' } -ErrorAction SilentlyContinue
-if ($crash) { Say 'Windows has crashed:'; Say $crash[0].Message }
+if ($crash) {
+    Say 'Windows has crashed:'
+    Say $crash[0].Message
+    if ($phase -notmatch 'wram|fast|uninstall' -and -not (Test-Path 'C:\Program Files\WRam')) {
+        # Not ours: run.py starts over with a new installation.
+        Say 'VM-UNSTABLE: Windows crashed before WRam was installed'
+        shutdown.exe /s /f /t 5
+        exit 1
+    }
+}
 
 if ($phase -match '^lost:(.*)\|(.*)$') {
     $name, $phase = $Matches[1], $Matches[2]
@@ -118,6 +145,8 @@ if ($phase -match '^lost:(.*)\|(.*)$') {
     Show-PowerEvents (Get-Date).AddMinutes(-15)
     Fail 'Windows did not shut down cleanly'
 }
+
+Show-Drivers
 
 switch ($phase) {
     'prepare' {
