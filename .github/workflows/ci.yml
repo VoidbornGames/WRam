@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build
         shell: pwsh
         run: |
@@ -43,12 +43,12 @@ jobs:
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul
           out\tests\core_test_asan.exe 3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: wram-x64
           path: out/wram
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: tests
           path: out/tests/wramtest.exe
@@ -65,10 +65,10 @@ jobs:
         os: [windows-2022, windows-2025]
         test: [raw, swap, swap-tight]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with: { name: wram-x64, path: wram }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { name: tests, path: tests-bin }
       - name: Load the driver and verify data
         shell: pwsh
@@ -82,7 +82,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { name: wram-x64, path: wram }
       - shell: pwsh
         env:

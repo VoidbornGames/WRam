@@ -39,8 +39,9 @@ CI runs all of this on every push:
   model check, damaged and garbage input to the decompressor, single-bit flips in
   data and page table, forced allocation failures, a source buffer that changes
   mid-write, and eight threads sharing pages.
-- **`raw`**: the real driver, under Driver Verifier, with random reads, writes
-  and trims from eight threads. Every byte is checked.
+- **`raw`**: the real driver, with random reads, writes and trims from eight
+  threads. Every byte is checked. Driver Verifier watches it run: IRQL and lock
+  use on Server 2022, IRQL and memory allocation on Server 2025.
 - **`swap`**: a program commits more memory than the machine has, then keeps
   rewriting and checking all of it while Windows swaps to WRam.
 - **`swap-tight`**: the same with far too little memory allowed, so that WRam has

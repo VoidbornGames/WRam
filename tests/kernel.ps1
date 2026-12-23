@@ -31,12 +31,22 @@ try {
         }
     }
     if ($Test -eq 'raw') {
-        # Driver Verifier without a reboot: special pool, IRQL checking, pool
-        # tracking, deadlock detection, miscellaneous checks.
-        Step 'driver verifier' { verifier /volatile /flags 0x82B; verifier /volatile /adddriver wram.sys } -MayFail
+        # Driver Verifier without a reboot. The newer /dif command covers special
+        # pool, IRQL, pool tracking, security and miscellaneous checks. Server 2022
+        # only has /volatile, which checks IRQL and locking but not our pool use.
+        $dif = [Environment]::OSVersion.Version.Build -ge 26100
+        Step 'driver verifier' {
+            if ($dif) { verifier /dif 1 2 4 9 12 /now /driver wram.sys }
+            else { verifier /volatile /adddriver wram.sys | Out-Null; verifier /volatile /flags 0x82B }
+        } -MayFail
         Step 'install' { & "$Package\wramctl.exe" install --no-swap --disk 2048 --limit 2400 }
         Step 'raw I/O' { & "$Tests\wramtest.exe" raw 90 }
-        Step 'verifier state' { verifier /query } -MayFail
+        Step 'verifier really watched the driver' {
+            $q = verifier /query | Out-String
+            $q -split "`n" | Select-String 'Raise IRQLs|Acquire Spin|Pool Allocations (Att|Succ|Failed:)|MODULE|Peak Pool|\[X\]' | ForEach-Object { "$_".Trim() }
+            $counter = if ($dif) { 'Pool Allocations Attempted' } else { 'Acquire Spin Locks' }
+            $global:LASTEXITCODE = if ($q -match "${counter}:\s+[1-9]") { 0 } else { 1 }
+        }
         Step 'start swap on the used disk' { & "$Package\wramctl.exe" start }
     } else {
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
