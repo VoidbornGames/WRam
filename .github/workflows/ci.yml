@@ -126,7 +126,7 @@ jobs:
           mkdir work
           df -h . ; free -g
       # Only this repository's workflows can read the cache; it is not a download.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: iso
         with:
           path: windows.iso
@@ -142,6 +142,12 @@ jobs:
           done
       - name: Check the image
         run: echo "$ISO_SHA256  windows.iso" | sha256sum -c
+      # Now, not at the end of the job, where a failed test would discard it.
+      - uses: actions/cache/save@v4
+        if: steps.iso.outputs.cache-hit != 'true'
+        with:
+          path: windows.iso
+          key: windows-iso-${{ env.ISO_SHA256 }}
       - name: Install Windows and test WRam in it
         run: |
           cp tests/vm/guest.ps1 tests/vm/autounattend.xml payload/
