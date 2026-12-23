@@ -71,6 +71,13 @@ You need 64-bit Windows 10 2004 or later, and administrator rights.
    Disable-MMAgent -MemoryCompression
    ```
 
+   Wait a minute before you reboot, or Windows may forget it. Afterwards, this
+   must say `False`:
+
+   ```powershell
+   (Get-MMAgent).MemoryCompression
+   ```
+
 4. Trust the certificate this build was signed with. Its private key was deleted
    when the build finished, so nothing else can be signed with it.
 

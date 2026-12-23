@@ -112,16 +112,24 @@ switch ($phase) {
         Next 'compression' 'restart'
     }
     'compression' {
-        # Fails with "cannot find the file" for a while after Windows was installed.
-        Say '=== turn off native memory compression (from the next start)'
+        $tries = "$base\compression-tries.txt"
+        $n = if (Test-Path $tries) { [int](Get-Content $tries) } else { 0 }
+        $on = (Get-MMAgent).MemoryCompression
+        Say "native memory compression: $on, after $n tries"
+        if ($n -and -not $on) { Next 'install' 'restart' }
+        if ($n -ge 4) { Fail 'cannot turn off native memory compression' }
+        Set-Content $tries ($n + 1)
+        # It fails with "cannot find the file" for a while after Windows was
+        # installed, and is forgotten if the restart follows at once.
         for ($i = 0; $i -lt 30; $i++) {
             $problem = $null
             try { Disable-MMAgent -MemoryCompression -ErrorAction Stop } catch { $problem = "$_" }
             if (-not $problem) { break }
             Start-Sleep 10
         }
-        if ($problem) { Fail "cannot turn off memory compression: $problem" }
-        Next 'install' 'restart'
+        Say "result: $(if ($problem) { $problem } else { 'accepted' })"
+        Start-Sleep 60
+        Next 'compression' 'restart'
     }
     'install' {
         if ((Get-MMAgent).MemoryCompression) { Fail 'native memory compression is still on' }
