@@ -34,9 +34,9 @@ function Next([string]$phase, [string]$how) {
 }
 function Wait-Swap {
     # The boot service has to bring the pagefile back by itself.
-    for ($i = 0; $i -lt 90; $i++) {
+    for ($i = 0; $i -lt 40; $i++) {
         $s = (& "$base\wramctl.exe" status 2>&1 | Out-String)
-        if ($s -match 'WRam disk:\s+PhysicalDrive' -and $s -match 'Volume\{') { Say "swap is up after $i s"; Say $s; return }
+        if ($s -match 'WRam disk:\s+PhysicalDrive' -and $s -match 'Volume\{') { Say "swap is up at check $($i + 1)"; Say $s; return }
         Start-Sleep 1
     }
     Say $s

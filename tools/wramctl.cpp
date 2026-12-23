@@ -258,7 +258,26 @@ static std::vector<Proc> processes()
     return v;
 }
 
-static uint64_t native_compression_bytes() // 0 if the feature is off
+// Asks Windows whether its own memory compression is on. The setting has no
+// documented C API, and the "Memory Compression" process says little: it can be
+// missing or empty while the feature is on. Returns 1, 0, or -1 if unknown.
+static int native_compression()
+{
+    wchar_t dir[MAX_PATH];
+    if (!GetSystemDirectoryW(dir, MAX_PATH)) return -1;
+    std::wstring cmd = L"\"" + std::wstring(dir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive "
+                       L"-Command \"try { exit 10 + [int](Get-MMAgent -ErrorAction Stop).MemoryCompression } catch { exit 1 }\"";
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return -1;
+    CloseHandle(pi.hThread);
+    Handle process(pi.hProcess);
+    DWORD code = 1;
+    if (WaitForSingleObject(process, 30000) != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code)) return -1;
+    return code == 11 ? 1 : code == 10 ? 0 : -1;
+}
+
+static uint64_t native_compression_bytes() // RAM its store uses now
 {
     for (auto &p : processes()) if (p.name == L"Memory Compression") return p.ws;
     return 0;
@@ -523,7 +542,7 @@ static void cmd_install(Options o)
     install_service();
     DWORD e = start_swap(10000);
     if (e) die(e, L"cannot start swapping");
-    if (native_compression_bytes())
+    if (native_compression() == 1)
         wprintf(L"Note: Windows' own memory compression is on, so WRam would receive data that is\n"
                 L"already compressed. Turn it off with: Disable-MMAgent -MemoryCompression (then reboot).\n\n");
     print_status();
@@ -549,7 +568,7 @@ static void cmd_uninstall()
 
 static void cmd_lite(const Options &o)
 {
-    if (!native_compression_bytes())
+    if (native_compression() == 0)
         die(0, L"Windows memory compression is off. Turn it on with: Enable-MMAgent -MemoryCompression (then reboot)");
     if (o.service) {
         set_dword(SVC_KEY, L"Lite", 1);
@@ -634,9 +653,8 @@ int wmain(int argc, wchar_t **argv)
     else if (cmd == L"start") { DWORD e = start_swap(10000); if (e) die(e, L"cannot start swapping"); print_status(); }
     else if (cmd == L"status") {
         print_status();
-        uint64_t n = native_compression_bytes();
-        if (n) wprintf(L"Windows' own memory compression: on, using %.0f MB\n", n / 1048576.0);
-        else wprintf(L"Windows' own memory compression: off\n");
+        int on = native_compression();
+        wprintf(L"Windows' own memory compression: %ls\n", on == 1 ? L"on" : on == 0 ? L"off" : L"unknown");
     }
     else if (cmd == L"uninstall") cmd_uninstall();
     else if (cmd == L"lite") cmd_lite(o);
