@@ -10,12 +10,30 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # Per commit: a run with a frozen machine cannot be cancelled and would block
-  # the next one.
-  group: ci-${{ github.sha }}
-
 jobs:
+  # Not done with "concurrency", because that makes a new run wait until the old
+  # one has stopped, which takes long on a machine that is busy swapping.
+  cancel-older:
+    name: Cancel older runs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for status in in_progress queued waiting pending; do
+            gh run list --workflow ci.yml --branch main --event push --status $status --json databaseId --jq '.[].databaseId'
+          done | sort -un | while read -r id; do
+            if [ "$id" -lt "$GITHUB_RUN_ID" ]; then
+              echo "cancelling $id"
+              gh run cancel "$id" || true
+            fi
+          done
+
   build:
     name: Build and engine tests
     runs-on: windows-2022
