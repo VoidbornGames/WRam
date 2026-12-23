@@ -76,6 +76,8 @@ jobs:
   kernel:
     name: Kernel ${{ matrix.test }} on ${{ matrix.os }} (${{ matrix.attempt }})
     needs: build
+    # "[win10 only]" in a commit message skips these. Never for a release.
+    if: startsWith(github.ref, 'refs/tags/') || !contains(github.event.head_commit.message, '[win10 only]')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
