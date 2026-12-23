@@ -1,0 +1,49 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = SCSIAdapter
+ClassGuid   = {4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+CatalogFile = wram.cat
+DriverVer   = 01/01/2026,1.0.0.0
+PnpLockdown = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+wram.sys = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%Provider% = WRam,NTamd64.10.0...19041
+
+[WRam.NTamd64.10.0...19041]
+%DeviceDesc% = WRam_Install, Root\WRam
+
+[WRam_Install]
+CopyFiles = WRam_Files
+
+[WRam_Files]
+wram.sys
+
+[WRam_Install.Services]
+AddService = wram, 0x00000002, WRam_Service
+
+[WRam_Service]
+DisplayName    = %DeviceDesc%
+ServiceType    = 1 ; kernel driver
+StartType      = 3 ; demand: started by PnP
+ErrorControl   = 1
+ServiceBinary  = %13%\wram.sys
+LoadOrderGroup = SCSI Miniport
+AddReg         = WRam_Parameters
+
+[WRam_Parameters]
+HKR, Parameters, BusType, 0x00010001, 0x0000000E ; BusTypeVirtual
+
+[Strings]
+Provider   = "VoidbornGames"
+DiskName   = "WRam install files"
+DeviceDesc = "WRam Compressed RAM Disk"

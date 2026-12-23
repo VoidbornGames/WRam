@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and engine tests
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\build.log"
+          try { .\build.ps1 -Version "1.0.0.$($env:GITHUB_RUN_NUMBER)" *>&1 | Tee-Object $log }
+          catch {
+            $t = ((Get-Content $log -Tail 60) -join "`n") + "`n$_"
+            "::error title=Build::$($t -replace '%','%25' -replace "`r",'' -replace "`n",'%0A')"
+            exit 1
+          }
+      - name: Engine tests
+        shell: pwsh
+        run: |
+          $t = (& out\tests\core_test.exe 10) -join '%0A'
+          $ok = $LASTEXITCODE -eq 0
+          "::$(if ($ok) {'notice'} else {'error'}) title=Engine tests::$t"
+          if (-not $ok) { exit 1 }
+      - name: Engine tests under AddressSanitizer
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" >nul
+          out\tests\core_test_asan.exe 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wram-x64
+          path: out/wram
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: out/tests/wramtest.exe
+          if-no-files-found: error
+
+  kernel:
+    name: Kernel ${{ matrix.test }} on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        test: [raw, swap, swap-tight]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: wram-x64, path: wram }
+      - uses: actions/download-artifact@v4
+        with: { name: tests, path: tests-bin }
+      - name: Load the driver and verify data
+        shell: pwsh
+        run: .\tests\kernel.ps1 -Test ${{ matrix.test }} -Package "$PWD\wram" -Tests "$PWD\tests-bin"
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: kernel
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: wram-x64, path: wram }
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive wram\* wram-x64.zip
+          gh release create $env:GITHUB_REF_NAME wram-x64.zip --repo $env:GITHUB_REPOSITORY --generate-notes
