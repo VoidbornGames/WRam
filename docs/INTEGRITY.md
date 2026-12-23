@@ -55,3 +55,6 @@ CI runs all of this on every push:
   rewriting and checking all of it while Windows swaps to WRam.
 - **`swap-tight`**: the same with less RAM allowed than the data needs, so that WRam
   overflows while Windows is swapping to it.
+- **Windows 10 VM**: hibernating in the middle of heavy swapping, a Fast Startup
+  shutdown, and uninstalling, each followed by a check of all data or leftovers.
+  The full Driver Verifier has also been run there, but is not part of every run.

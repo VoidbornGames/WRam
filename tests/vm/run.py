@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-TOTAL_MINUTES = 100
+TOTAL_MINUTES = 70
 SILENT_MINUTES = 30  # a swamped guest can be quiet for long, but not this long
 INSTALL_MINUTES = 15  # normally 3 to 5; after that, start over once
 
@@ -89,10 +89,11 @@ while result is None:
         sys.stdout.flush()
         printed, last_output = len(log), time.time()
     # Each of these must have switched the machine off, or it proved nothing.
-    if "RESUMED" in log and boots < 2:
-        result = "Windows went on without hibernating"
-    elif "##### phase fast-startup" in log and boots < 3:
-        result = "the Fast Startup shutdown did not switch the VM off"
+    # Results are printed more than once, so count different lines.
+    offs = len({line for line in log.splitlines() if line.startswith("HIBERNATION ") and line.endswith(" : ok")})
+    offs += "##### phase fast-startup" in log
+    if "VM-PASS" not in log and "VM-FAIL" not in log and offs > boots - 1:
+        result = f"the guest reports {offs} power-offs, but there were only {boots - 1}"
     elif "VM-PASS" in log:
         result = ""
     elif "VM-FAIL" in log:

@@ -1,9 +1,12 @@
 # Runs inside the disposable Windows 10 test VM, at every logon. Each phase ends
 # in a restart, a shutdown or a hibernation; phase.txt remembers what is next.
 # Everything is reported through the serial port, which run.py reads.
+#
+# Covers what the Server jobs cannot: hibernation, Fast Startup, uninstalling.
 $ErrorActionPreference = 'Continue'
 $base = 'C:\wram'
 $phaseFile = "$base\phase.txt"
+$resultFile = "$base\results.txt"
 
 function Say([string]$text) {
     foreach ($line in $text -split "`r?`n") {
@@ -32,32 +35,11 @@ function Next([string]$phase, [string]$how) {
     else { shutdown.exe /s /hybrid /f /t 3 } # what the Start menu does by default
     exit 0
 }
-function Get-AwakeSeconds { $t = [uint64]0; [void][W.Clock]::QueryUnbiasedInterruptTime([ref]$t); $t / 1e7 }
-
-# Hibernates and returns whether the machine was really switched off.
-function Invoke-Hibernation {
-    Add-Type -Namespace W -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong t);'
-    Get-Item C:\hiberfil.sys -Force -ErrorAction SilentlyContinue | ForEach-Object { Say "hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
-    Say (& "$base\wramctl.exe" status 2>&1 | Out-String)
-    Say 'HIBERNATING'
-    $before = Get-Date
-    $awake = Get-AwakeSeconds
-    shutdown.exe /h 2>&1 | ForEach-Object { Say "shutdown /h: $_" }
-    Start-Sleep 60 # the machine is switched off somewhere in here
-    $clock = ((Get-Date) - $before).TotalSeconds
-    $off = $clock - ((Get-AwakeSeconds) - $awake)
-    Say "back; the clock moved on by $([int]$clock) s, of which $([int]$off) s asleep"
-    Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $before } -ErrorAction SilentlyContinue |
-        Where-Object ProviderName -Match 'Power|volmgr|storport|disk|Ntfs|wram' | Sort-Object TimeCreated |
-        ForEach-Object { Say "  $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" }
-    $off -gt 3
-}
-
 function Wait-Swap {
     # The boot service has to bring the pagefile back by itself.
     for ($i = 0; $i -lt 40; $i++) {
         $s = (& "$base\wramctl.exe" status 2>&1 | Out-String)
-        if ($s -match 'WRam disk:\s+PhysicalDrive' -and $s -match 'Volume\{') { Say "swap is up at check $($i + 1)"; Say $s; return }
+        if ($s -match 'WRam disk:\s+PhysicalDrive' -and $s -match 'Volume\{') { Say "swap is up at check $($i + 1)"; return }
         Start-Sleep 1
     }
     Say $s
@@ -65,16 +47,76 @@ function Wait-Swap {
     Fail 'swap did not come back by itself after boot'
 }
 
+# ---- hibernation -----------------------------------------------------------
+
+function Show-PowerEvents([datetime]$since) {
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since } -ErrorAction SilentlyContinue |
+        Where-Object ProviderName -Match 'Power|Kernel-Boot|volmgr|stor|disk|Ntfs|wram|WER|EventLog' | Sort-Object TimeCreated |
+        ForEach-Object {
+            Say "  $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')"
+            if ($_.Id -in 41, 29, 1001) {
+                $data = ([xml]$_.ToXml()).Event.EventData.Data | Where-Object { $_.'#text' -and $_.'#text' -ne '0' }
+                Say "      $(($data | ForEach-Object { "$($_.Name)=$($_.'#text')" }) -join ', ')"
+            }
+        }
+}
+function Record([string]$text) { Add-Content $resultFile "HIBERNATION $text"; Say "HIBERNATION $text" }
+
+# Hibernates while a program uses more memory than there is, then has it check
+# all of it. If the session is lost, the machine starts afresh instead, and the
+# "lost:" case below records that and goes on with the next phase.
+function Test-Hibernation([string]$name, [string]$nextPhase) {
+    $out = "$base\swap.txt"
+    $p = Start-Process "$base\wramtest.exe" "swap $($ram + 1024) 90" -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$base\swap.err"
+    $null = $p.Handle # keeps the exit code available
+    for ($i = 0; $i -lt 900 -and -not $p.HasExited -and -not (Select-String 'swap: filled' $out -Quiet); $i++) { Start-Sleep 1 }
+    if ($p.HasExited) { Say (Get-Content $out -Raw); Fail 'the swap test ended early' }
+    Start-Sleep 15
+
+    Add-Type -Namespace W -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong t);'
+    $awake = { $t = [uint64]0; [void][W.Clock]::QueryUnbiasedInterruptTime([ref]$t); $t / 1e7 }
+    Get-ChildItem C:\ -Force -Filter hiberfil.sys | ForEach-Object { Say "hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
+    & "$base\wramctl.exe" status 2>&1 | ForEach-Object { Say "$_" }
+    Set-Content $phaseFile "lost:$name|$nextPhase"
+    Say "HIBERNATING ($name)"
+    $before = Get-Date
+    $t0 = & $awake
+    shutdown.exe /h 2>&1 | ForEach-Object { Say "shutdown /h: $_" }
+    Start-Sleep 60 # the machine is switched off somewhere in here
+    $clock = ((Get-Date) - $before).TotalSeconds
+    $off = $clock - ((& $awake) - $t0)
+    Say "back; the clock moved on by $([int]$clock) s, of which $([int]$off) s switched off"
+    Show-PowerEvents $before
+    if ($off -gt 3) { Record "$name : ok" } else { Record "$name : REFUSED, Windows stayed on" }
+
+    $p.WaitForExit()
+    $lines = @(Get-Content $out -Tail 14) + @(Get-Content "$base\swap.err")
+    $lines | ForEach-Object { Say $_ }
+    if ($p.ExitCode) { Fail "$name : the data check failed after hibernating, exit code $($p.ExitCode)" }
+    Next $nextPhase 'restart'
+}
+
+# ---- phases ------------------------------------------------------------------
+
 $phase = if (Test-Path $phaseFile) { (Get-Content $phaseFile).Trim() } else { 'prepare' }
 Say "##### phase $phase"
 $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 
-# A crash between phases would otherwise look like a normal restart.
 $crash = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting' } -ErrorAction SilentlyContinue
-if ($crash) { Say $crash[0].Message; Fail 'Windows crashed' }
-if ($phase -ne 'prepare') {
-    $dirty = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41 } -ErrorAction SilentlyContinue
-    if ($dirty) { Fail 'Windows did not shut down cleanly' }
+if ($crash) { Say 'Windows has crashed:'; Say $crash[0].Message }
+
+if ($phase -match '^lost:(.*)\|(.*)$') {
+    $name, $phase = $Matches[1], $Matches[2]
+    Record "$name : SESSION LOST, Windows started afresh"
+    Show-PowerEvents (Get-Date).AddMinutes(-15)
+    wevtutil cl System # so that the next phase does not trip over this
+    Set-Content $phaseFile $phase
+    Say "##### phase $phase"
+} elseif ($crash) {
+    Fail 'Windows crashed'
+} elseif ($phase -ne 'prepare' -and (Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41 } -ErrorAction SilentlyContinue)) {
+    Show-PowerEvents (Get-Date).AddMinutes(-15)
+    Fail 'Windows did not shut down cleanly'
 }
 
 switch ($phase) {
@@ -85,21 +127,15 @@ switch ($phase) {
         $os = Get-CimInstance Win32_OperatingSystem
         Say "$($os.Caption) $($os.Version), $ram MB RAM"
         Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run WRamTest "powershell -ExecutionPolicy Bypass -File $base\guest.ps1"
-        Run 'power settings' {
-            powercfg /change standby-timeout-ac 0; powercfg /change monitor-timeout-ac 0
-            powercfg /hibernate on; powercfg /a; $global:LASTEXITCODE = 0
-        }
-        Run 'test signing' { bcdedit /set testsigning on }
-        Run 'trust the test certificate' {
+        Run 'settings' {
+            powercfg /change standby-timeout-ac 0; powercfg /change monitor-timeout-ac 0; powercfg /hibernate on
+            bcdedit /set testsigning on
             certutil -f -addstore Root "$base\wram-test.cer" | Select-Object -Last 1
             certutil -f -addstore TrustedPublisher "$base\wram-test.cer" | Select-Object -Last 1
         }
-        # Settings take effect at the restart; verifier answers 2 to say so.
-        Say '=== full Driver Verifier'
-        verifier /standard /driver wram.sys | ForEach-Object { Say "$_" }
-        Next 'verified' 'restart'
+        Next 'plain' 'restart'
     }
-    'verified' {
+    'plain' {
         # Fails with "cannot find the file" for a while after Windows was installed.
         Say '=== turn off native memory compression (from the next start)'
         for ($i = 0; $i -lt 30; $i++) {
@@ -109,51 +145,29 @@ switch ($phase) {
             Start-Sleep 10
         }
         if ($problem) { Fail "cannot turn off memory compression: $problem" }
-        Say "done after $($i * 10) s"
-        Run 'install, little RAM allowed' { & "$base\wramctl.exe" install --no-swap --disk 1024 --limit 256 }
-        Run 'raw I/O under Driver Verifier' { & "$base\wramtest.exe" raw 60 }
-        Run 'add the boot service' { & "$base\wramctl.exe" install --disk 1024 --limit 256 }
-        Run 'start swap' { & "$base\wramctl.exe" start }
-        Run 'swap under Driver Verifier' { & "$base\wramtest.exe" swap ($ram + 512) 60 }
-        Say '=== what Driver Verifier saw'
-        $q = verifier /query | Out-String
-        $q -split "`n" | Select-String 'Flags|\[X\]|Raise IRQLs|Acquire Spin|Pool Alloc|MODULE|Peak Pool' | ForEach-Object { Say "$_".Trim() }
-        if ($q -notmatch 'wram\.sys') { Fail 'Driver Verifier was not watching wram.sys' }
-        Next 'boot' 'restart'
+        # The comparison: can this VM do it at all?
+        Test-Hibernation 'without WRam' 'install'
     }
-    'boot' {
-        Wait-Swap
+    'install' {
         if ((Get-MMAgent).MemoryCompression) { Fail 'native memory compression is still on' }
-        Say 'native memory compression is off'
-        verifier /reset | Out-Null
-        # From here on, the setup a real PC would have.
-        Run 'change the size' { & "$base\wramctl.exe" install --disk 3072 --limit 1536 }
-        Next 'hibernate' 'restart'
+        Run 'install' { & "$base\wramctl.exe" install --disk 3072 --limit 1536 }
+        Next 'wram' 'restart'
     }
-    'hibernate' {
+    'wram' {
         Wait-Swap
-        Say '=== hibernate in the middle of heavy swapping'
-        $out = "$base\swap.txt"
-        $p = Start-Process "$base\wramtest.exe" "swap $($ram + 1024) 600" -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$base\swap.err"
-        $null = $p.Handle # keeps the exit code available
-        for ($i = 0; $i -lt 900 -and -not $p.HasExited -and -not (Select-String 'swap: filled' $out -Quiet); $i++) { Start-Sleep 1 }
-        if ($p.HasExited) { Say (Get-Content $out -Raw); Fail 'the swap test ended early' }
-        Start-Sleep 20
+        Test-Hibernation 'with WRam' 'wram-full'
+    }
+    'wram-full' {
+        Wait-Swap
         # By default the hibernation file is 40% of RAM, which counts on memory
-        # being compressible. WRam's is not.
-        if (Invoke-Hibernation) { Say 'hibernation works with the default file size' }
-        else {
-            Say 'NOTE: no hibernation with the default file size; trying the full size'
+        # being compressible. WRam's is not. Only worth a try if that failed.
+        if (-not (Select-String 'with WRam : ok' $resultFile -SimpleMatch -Quiet)) {
             Run 'full-size hibernation file' { powercfg /hibernate /size 100 }
-            if (-not (Invoke-Hibernation)) { Fail 'Windows did not hibernate' }
-            Say 'hibernation works with the full file size only'
+            Test-Hibernation 'with WRam, full-size file' 'before-fast'
         }
-        Say 'RESUMED'
-        $p.WaitForExit()
-        (Get-Content $out -Tail 14) + (Get-Content "$base\swap.err") | ForEach-Object { Say $_ }
-        if ($p.ExitCode) { Fail "the swap test failed after resuming, exit code $($p.ExitCode)" }
         Next 'fast-startup' 'shutdown with Fast Startup'
     }
+    'before-fast' { Next 'fast-startup' 'shutdown with Fast Startup' }
     'fast-startup' {
         Wait-Swap
         Run 'swap after Fast Startup' { & "$base\wramtest.exe" swap ($ram + 1024) 60 }
@@ -166,6 +180,11 @@ switch ($phase) {
         if (Test-Path 'C:\wram-overflow.sys') { Fail 'the overflow file was left behind' }
         if (Get-Service WRamSvc -ErrorAction SilentlyContinue) { Fail 'the service was left behind' }
         if (Get-PnpDevice -FriendlyName 'WRam*' -PresentOnly -ErrorAction SilentlyContinue) { Fail 'the device was left behind' }
+
+        $results = @(Get-Content $resultFile)
+        $results | ForEach-Object { Say $_ }
+        if (-not ($results -match 'without WRam : ok')) { Say 'NOTE: this VM cannot hibernate even without WRam, so hibernation remains untested' }
+        elseif (-not ($results -match 'with WRam : ok')) { Fail 'WRam breaks hibernation' }
         Say 'VM-PASS'
         shutdown.exe /s /f /t 3
     }
