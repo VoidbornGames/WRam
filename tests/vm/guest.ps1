@@ -32,6 +32,27 @@ function Next([string]$phase, [string]$how) {
     else { shutdown.exe /s /hybrid /f /t 3 } # what the Start menu does by default
     exit 0
 }
+Add-Type -Namespace W -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong t);'
+function Get-AwakeSeconds { $t = [uint64]0; [void][W.Clock]::QueryUnbiasedInterruptTime([ref]$t); $t / 1e7 }
+
+# Hibernates and returns whether the machine was really switched off.
+function Invoke-Hibernation {
+    Get-Item C:\hiberfil.sys -Force -ErrorAction SilentlyContinue | ForEach-Object { Say "hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
+    Say (& "$base\wramctl.exe" status 2>&1 | Out-String)
+    Say 'HIBERNATING'
+    $before = Get-Date
+    $awake = Get-AwakeSeconds
+    shutdown.exe /h 2>&1 | ForEach-Object { Say "shutdown /h: $_" }
+    Start-Sleep 60 # the machine is switched off somewhere in here
+    $clock = ((Get-Date) - $before).TotalSeconds
+    $off = $clock - ((Get-AwakeSeconds) - $awake)
+    Say "back; the clock moved on by $([int]$clock) s, of which $([int]$off) s asleep"
+    Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $before } -ErrorAction SilentlyContinue |
+        Where-Object ProviderName -Match 'Power|volmgr|storport|disk|Ntfs|wram' | Sort-Object TimeCreated |
+        ForEach-Object { Say "  $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" }
+    $off -gt 3
+}
+
 function Wait-Swap {
     # The boot service has to bring the pagefile back by itself.
     for ($i = 0; $i -lt 40; $i++) {
@@ -113,21 +134,20 @@ switch ($phase) {
         Wait-Swap
         Say '=== hibernate in the middle of heavy swapping'
         $out = "$base\swap.txt"
-        $p = Start-Process "$base\wramtest.exe" "swap $($ram + 1024) 240" -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$base\swap.err"
+        $p = Start-Process "$base\wramtest.exe" "swap $($ram + 1024) 600" -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$base\swap.err"
         $null = $p.Handle # keeps the exit code available
         for ($i = 0; $i -lt 900 -and -not $p.HasExited -and -not (Select-String 'swap: filled' $out -Quiet); $i++) { Start-Sleep 1 }
         if ($p.HasExited) { Say (Get-Content $out -Raw); Fail 'the swap test ended early' }
         Start-Sleep 20
-        Say 'HIBERNATING'
-        $before = Get-Date
-        shutdown.exe /h 2>&1 | ForEach-Object { Say "shutdown /h: $_" }
-        Start-Sleep 60 # the machine is switched off somewhere in here
-        Say "resumed; the clock moved on by $([int]((Get-Date) - $before).TotalSeconds) s"
-        # What Windows has to say about it. run.py checks the power-off itself.
-        Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $before } -ErrorAction SilentlyContinue |
-            Where-Object ProviderName -Match 'Power|volmgr|storport|disk|Ntfs|wram' | Sort-Object TimeCreated |
-            ForEach-Object { Say "  $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" }
-        Get-Item C:\hiberfil.sys -Force -ErrorAction SilentlyContinue | ForEach-Object { Say "  hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
+        # By default the hibernation file is 40% of RAM, which counts on memory
+        # being compressible. WRam's is not.
+        if (Invoke-Hibernation) { Say 'hibernation works with the default file size' }
+        else {
+            Say 'NOTE: no hibernation with the default file size; trying the full size'
+            Run 'full-size hibernation file' { powercfg /hibernate /size 100 }
+            if (-not (Invoke-Hibernation)) { Fail 'Windows did not hibernate' }
+            Say 'hibernation works with the full file size only'
+        }
         Say 'RESUMED'
         $p.WaitForExit()
         (Get-Content $out -Tail 14) + (Get-Content "$base\swap.err") | ForEach-Object { Say $_ }
