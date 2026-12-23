@@ -140,6 +140,20 @@ switch ($phase) {
     'switched-off' {
         Wait-Swap
         Run 'swap after a shutdown' { & "$base\wramtest.exe" swap ($ram + 1024) 60 }
+        # The way out if Windows ever fails to start with WRam installed.
+        Run 'refuse the driver' { bcdedit /set testsigning off }
+        Next 'without-driver' 'restart'
+    }
+    'without-driver' {
+        $s = (& "$base\wramctl.exe" status 2>&1 | Out-String)
+        Say $s
+        if ($s -notmatch 'not present') { Fail 'WRam still loaded with test signing off' }
+        Say 'Windows starts without WRam when test signing is off'
+        Run 'allow the driver again' { bcdedit /set testsigning on }
+        Next 'with-driver-again' 'restart'
+    }
+    'with-driver-again' {
+        Wait-Swap
         Run 'uninstall must refuse while swap is live' { & "$base\wramctl.exe" uninstall } 3010
         Next 'uninstall' 'restart'
     }

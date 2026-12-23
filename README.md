@@ -91,12 +91,32 @@ You need 64-bit Windows 10 2004 or later, and administrator rights.
    the drive that holds your Windows pagefile. The file is as large as the WRam
    disk.
 
+   This also turns off hibernation and Fast Startup, which are not safe with WRam
+   yet: Windows may start afresh and lose your open work. Uninstalling turns them
+   back on. Sleep has not been tested, so shut down instead at first.
+
 Swapping starts at once and again at every boot.
 
 **Keep the normal Windows pagefile**, on the same drive as the overflow file. It
 can be small. Windows keeps such drives ready for swapping, which the overflow
 file relies on. Windows does not favour WRam over other pagefiles: it uses them
 side by side, so the smaller the normal one, the more goes to WRam.
+
+### If Windows does not start
+
+Turn off test signing. Windows then refuses to load WRam's driver and starts
+without it. **Keep these steps somewhere other than this PC.**
+
+1. Interrupt the start three times in a row with the power button. Windows then
+   shows its recovery screen.
+2. Choose **Troubleshoot > Advanced options > Command Prompt**.
+3. Run this, then restart:
+
+   ```
+   bcdedit /set {default} testsigning off
+   ```
+
+Once Windows is running, `wramctl uninstall` removes the rest.
 
 ## Use
 
