@@ -5,16 +5,19 @@
 Compressed RAM swap for Windows, in the spirit of Linux's zram.
 
 WRam adds a virtual disk whose contents live compressed in RAM, then has Windows
-put a pagefile on it. When memory runs short, Windows swaps to compressed RAM
-instead of your SSD.
+put a pagefile on it. When memory runs short, Windows swaps to compressed RAM.
+What does not fit in RAM overflows to a file on a drive you choose.
 
-> **Status: experimental.** WRam is a kernel driver and is test-signed. It passes
-> its tests on Windows Server 2022 and 2025 virtual machines, but has not been
-> tested on Windows 10 or 11, or on physical hardware. Back up first.
+> **Status: experimental, not ready for a PC you rely on.** WRam is a test-signed
+> kernel driver, tested only on Windows Server virtual machines. It has not been
+> tested on Windows 10 or 11, or on physical hardware. An early version froze
+> Windows when it ran out of room; the overflow file was added to fix that. Check
+> that [CI](https://github.com/VoidbornGames/WRam/actions) is green before using
+> a build.
 
 ## Measured result
 
-From CI, on a 16 GB Windows Server 2022 VM running a program that used 17.9 GB
+From CI, before the overflow file was added, on a 16 GB Windows Server 2022 VM running a program that used 17.9 GB
 and kept rewriting and checking all of it:
 
 | | |
@@ -32,9 +35,9 @@ Your ratio depends on what your programs keep in memory.
 Windows 10 and 11 already compress memory, and that is often enough. WRam differs
 in two ways:
 
-- It **raises the commit limit** without using disk space. Windows' own
-  compression does not, so programs can fail to allocate memory while compressed
-  RAM still has room.
+- It **raises the commit limit**, the total memory Windows will promise to
+  programs. Windows' own compression does not, so programs can fail to allocate
+  memory while compressed RAM still has room.
 - Its size and memory use are fixed by you, and you can see what it is doing.
 
 Do not run both. Windows would hand WRam data that is already compressed, which
@@ -79,24 +82,32 @@ You need 64-bit Windows 10 2004 or later, and administrator rights.
 5. Install.
 
    ```powershell
-   .\wramctl.exe install
+   .\wramctl.exe install --overflow E:
    ```
 
-Swapping starts at once and again at every boot. **Keep a normal pagefile on a
-real disk too.** It takes over when WRam is full, and Windows needs one to save
-crash dumps.
+   `--overflow` picks the drive for what does not fit in RAM. Leave it out to use
+   the drive that holds your Windows pagefile. The file is as large as the WRam
+   disk.
+
+Swapping starts at once and again at every boot.
+
+**Keep the normal Windows pagefile**, on the same drive as the overflow file. It
+can be small. Windows keeps such drives ready for swapping, which the overflow
+file relies on. Windows does not favour WRam over other pagefiles: it uses them
+side by side, so the smaller the normal one, the more goes to WRam.
 
 ## Use
 
 | Command | What it does |
 |---|---|
-| `wramctl status` | Compression ratio, RAM used, integrity counters, pagefiles |
-| `wramctl install --disk 8192 --limit 6000` | Choose the swap size and the most RAM it may use, in MB. On an existing install, applies after a reboot |
+| `wramctl status` | Compression ratio, RAM and overflow used, integrity counters, pagefiles |
+| `wramctl install --disk 8192 --limit 4096` | Choose the swap size and the most RAM it may use, in MB. On an existing install, applies after a reboot |
+| `wramctl install --overflow E:` | Choose the drive for the overflow file |
 | `wramctl uninstall` | Remove it. If swap is in use, this takes a reboot and a second run |
 | `wramctl lite` | Driverless mode, see below |
 
-By default the disk is half the size of your RAM, and the memory limit is just
-above that. Even data that does not compress at all then fits.
+By default the disk is half the size of your RAM, and WRam may fill half of that
+with compressed data before it overflows.
 
 ## Limits of Windows, and the workarounds
 
@@ -106,9 +117,10 @@ above that. Even data that does not compress at all then fits.
 | **Pagefiles are opened early in boot**, before the disk has a volume | A boot service creates the pagefile on the running system with `NtCreatePagingFile`. No reboot is needed |
 | **Kernel drivers must be signed** | Test signing, as above. For normal use with Secure Boot on, the driver has to be [signed by Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation), which requires registering a company and an EV certificate |
 | **No driver allowed at all** (Secure Boot, anti-cheat, work PC) | `wramctl lite` |
-| **Swapping out needs memory just when there is none** | A reserve is set aside at install (64 MB by default). Past the limit, writes are refused cleanly and Windows keeps the page |
+| **Swapping out needs memory just when there is none**, and Windows freezes if it cannot swap | A reserve is set aside at install (64 MB by default). Beyond that, pages go to the overflow file, which has a fixed place for every page and so can never be full |
 | **Pagefiles cannot be removed while in use** | `uninstall` waits for a reboot instead of pulling memory out from under programs |
 | **Windows does not say when a pagefile page is freed** | **None.** RAM used by WRam stays at its peak until pages are overwritten or you reboot. Guessing which pages are free would risk corrupting data. Use `--limit` to cap it |
+| **Overflow is not compressed on disk yet** | Each page takes 4 KB, and pages are not moved out of RAM once stored. Packing them, and moving the least used ones out, is planned |
 
 ### Driverless mode
 
@@ -127,7 +139,7 @@ program may take a moment to wake up. CI does not test this mode yet.
 **WRam may fail, but it must never return wrong data.** Every page is
 decompressed and compared before a write is accepted, and checked against a
 64-bit checksum on every read. If anything is wrong, the read fails instead of
-returning bad data. That can crash a program or Windows, by design.
+returning bad data. This covers the overflow file too. A failed read can crash a program or Windows, by design.
 
 [docs/INTEGRITY.md](docs/INTEGRITY.md) lists what is covered, what is not, and how
 it is tested.

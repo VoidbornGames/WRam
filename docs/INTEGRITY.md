@@ -15,7 +15,12 @@ better than silent corruption.
 | Windows changes a page while it is being written | Each write first takes a private snapshot. The checksum, the compressor and the comparison all use that one snapshot. |
 | Damaged compressed data crashing the decompressor | Every read and write in the decompressor is bounds-checked. This is fuzzed under AddressSanitizer. |
 | Two CPUs using the same page | A new copy is completed first, then swapped in under a lock. Readers copy data out under the same lock. |
-| Out of memory | The write is refused with "space allocation failed" and the previous contents stay readable. Windows keeps the page in RAM. |
+| Out of memory | The page goes to the overflow file. It has a fixed place there, so there is always room. |
+| Damaged data in the overflow file | The checksum stays in RAM and is checked on every read, exactly as for pages in RAM. |
+| Reading a page while it is rewritten in the file | File access is serialised per page. |
+| The overflow file overwriting your own files | It is opened the way Windows opens its pagefile, and all access goes through NTFS, which confines it to that file. |
+| Other users reading swapped memory | Only SYSTEM and administrators may read the overflow file. |
+| A slow drive and a disk reset | A reset completes only once no older request can still touch its buffer. |
 | WRam's own allocator records damaged | The machine is stopped (bugcheck `0x5752414D`) rather than risk overwriting another page. |
 | Sleep, hibernation, driver stop | Memory is released only when the device is removed, never on a power change. |
 | Removing WRam while Windows is swapping to it | `wramctl uninstall` refuses until after a reboot. |
@@ -28,6 +33,8 @@ better than silent corruption.
   memory, a bit can flip in a program's own memory before WRam sees it, or after
   WRam returns it.
 - **Checksum collisions.** Random damage has about a 1 in 2^64 chance of matching.
+- **A failing overflow drive.** If a page cannot be read back, the program that
+  owns it crashes, as with a normal pagefile.
 - **Loss of power.** The contents are RAM and vanish. That is harmless for swap,
   which is why WRam should hold nothing else.
 
@@ -38,11 +45,13 @@ CI runs all of this on every push:
 - **Engine tests**, in user mode and again under AddressSanitizer: a randomised
   model check, damaged and garbage input to the decompressor, single-bit flips in
   data and page table, forced allocation failures, a source buffer that changes
-  mid-write, and eight threads sharing pages.
+  mid-write, and eight threads sharing pages, with and without overflow.
 - **`raw`**: the real driver, with random reads, writes and trims from eight
   threads. Every byte is checked. Driver Verifier watches it run: IRQL and lock
   use on Server 2022, IRQL and memory allocation on Server 2025.
+- **`overflow`**: the same with little RAM allowed, so that most of the disk lives
+  in the overflow file.
 - **`swap`**: a program commits more memory than the machine has, then keeps
   rewriting and checking all of it while Windows swaps to WRam.
-- **`swap-tight`**: the same with far too little memory allowed, so that WRam has
-  to refuse writes. No data may be lost.
+- **`swap-tight`**: the same with far too little RAM allowed, so that WRam
+  overflows heavily. Before the overflow file existed, this froze Windows.

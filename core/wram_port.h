@@ -8,11 +8,12 @@
 
 #ifdef _KERNEL_MODE
 
-#include <ntddk.h>
+#include <ntifs.h>
 #include <stdint.h>
 #include <string.h>
 
 typedef KSPIN_LOCK WpLock;
+typedef KEVENT WpMutex; /* may be held across a wait for I/O */
 typedef struct { KIRQL irql; uint32_t cpu; } WpCtx;
 
 #define WP_TAG 'maRW'
@@ -31,6 +32,9 @@ static __inline void WpLeave(WpCtx c) { KeLowerIrql(c.irql); }
 static __inline void WpLockInit(WpLock *l) { KeInitializeSpinLock(l); }
 static __inline void WpAcquire(WpLock *l) { KeAcquireSpinLockAtDpcLevel(l); }
 static __inline void WpRelease(WpLock *l) { KeReleaseSpinLockFromDpcLevel(l); }
+static __inline void WpMutexInit(WpMutex *m) { KeInitializeEvent(m, SynchronizationEvent, TRUE); }
+static __inline void WpMutexTake(WpMutex *m) { KeWaitForSingleObject(m, Executive, KernelMode, FALSE, NULL); }
+static __inline void WpMutexGive(WpMutex *m) { KeSetEvent(m, IO_NO_INCREMENT, FALSE); }
 
 /* Our own bookkeeping is damaged. Continuing could hand out wrong data. */
 static __inline void WpFatal(uint64_t why, uint64_t a, uint64_t b)
@@ -47,6 +51,7 @@ static __inline void WpFatal(uint64_t why, uint64_t a, uint64_t b)
 #include <string.h>
 
 typedef SRWLOCK WpLock;
+typedef SRWLOCK WpMutex;
 typedef struct { uint32_t cpu; } WpCtx;
 
 /* Provided by the test program. */
@@ -61,6 +66,9 @@ static __inline void WpLeave(WpCtx c) { (void)c; }
 static __inline void WpLockInit(WpLock *l) { InitializeSRWLock(l); }
 static __inline void WpAcquire(WpLock *l) { AcquireSRWLockExclusive(l); }
 static __inline void WpRelease(WpLock *l) { ReleaseSRWLockExclusive(l); }
+static __inline void WpMutexInit(WpMutex *m) { InitializeSRWLock(m); }
+static __inline void WpMutexTake(WpMutex *m) { AcquireSRWLockExclusive(m); }
+static __inline void WpMutexGive(WpMutex *m) { ReleaseSRWLockExclusive(m); }
 
 #endif
 

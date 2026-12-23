@@ -61,6 +61,30 @@ bool read_stats(const Disk &d, WrStats &st)
     return true;
 }
 
+DWORD attach_overflow(const Disk &d, const std::wstring &nt_path)
+{
+    SRB_IO_CONTROL hdr = {};
+    WRAM_ATTACH req = {};
+    std::vector<uint8_t> buf(sizeof(hdr) + sizeof(req));
+    if (nt_path.size() >= 260) return 0xC0000106; // STATUS_NAME_TOO_LONG
+    req.bytes = d.bytes;
+    memcpy(req.path, nt_path.c_str(), (nt_path.size() + 1) * sizeof(wchar_t));
+    hdr.HeaderLength = sizeof(hdr);
+    memcpy(hdr.Signature, WRAM_IOCTL_SIGNATURE, 8);
+    hdr.Timeout = 60;
+    hdr.ControlCode = WRAM_IOCTL_ATTACH;
+    hdr.Length = sizeof(req);
+    hdr.ReturnCode = 0xC0000001;
+    memcpy(buf.data(), &hdr, sizeof(hdr));
+    memcpy(buf.data() + sizeof(hdr), &req, sizeof(req));
+    Handle h(CreateFileW((L"\\\\.\\Scsi" + std::to_wstring(d.port) + L":").c_str(), GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
+    DWORD got = 0, n = (DWORD)buf.size();
+    if (!h || !DeviceIoControl(h, IOCTL_SCSI_MINIPORT, buf.data(), n, buf.data(), n, &got, nullptr)) return 0xC0000001;
+    memcpy(&hdr, buf.data(), sizeof(hdr));
+    return hdr.ReturnCode;
+}
+
 static bool descriptor_field(const uint8_t *buf, DWORD offset, const char *want)
 {
     size_t n = strlen(want);
@@ -151,7 +175,7 @@ void print_status()
     if (!find_disk(d) || !read_stats(d, s)) {
         wprintf(L"WRam disk:        not present\n");
     } else {
-        int64_t held = s.pages_compressed + s.pages_raw + s.pages_same;
+        int64_t held = s.pages_compressed + s.pages_raw + s.pages_same; // in RAM
         wprintf(L"WRam disk:        PhysicalDrive%d, %.0f MB, memory limit %.0f MB\n", d.number, mb(d.bytes), mb(s.limit_bytes));
         wprintf(L"Holding:          %.1f MB of data in %.1f MB of RAM", mb(held * 4096), mb(s.mem_bytes));
         if (s.mem_bytes) wprintf(L" (%.2f:1)", (double)held * 4096 / (double)s.mem_bytes);
@@ -160,7 +184,11 @@ void print_status()
                 s.pages_compressed, s.pages_raw, s.pages_same);
         wprintf(L"Page I/O:         %lld reads, %lld writes, %lld discards\n", s.reads, s.writes, s.discards);
         wprintf(L"Integrity:        %lld corrupt reads blocked, %lld bad encodings rejected\n", s.err_corrupt, s.err_verify);
-        wprintf(L"Refused writes:   %lld (out of memory; the data stayed where it was)\n", s.err_nomem);
+        if (s.disk_bytes)
+            wprintf(L"SSD overflow:     %.1f MB in use of %.0f, %lld page reads, %lld page writes, %lld errors\n",
+                    mb(s.pages_disk * 4096), mb(s.disk_bytes), s.disk_reads, s.disk_writes, s.err_disk);
+        else
+            wprintf(L"SSD overflow:     none, %lld writes refused for lack of RAM\n", s.err_nomem);
     }
     for (auto &p : page_files())
         wprintf(L"Pagefile:         %ls  %.0f MB, %.0f in use, %.0f peak\n", p.name.c_str(), mb(p.total), mb(p.used), mb(p.peak));

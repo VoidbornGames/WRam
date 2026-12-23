@@ -2,7 +2,7 @@
 # memory stack. DO NOT RUN ON A MACHINE YOU CARE ABOUT: it trusts a throwaway
 # certificate and deliberately exhausts memory. CI runs it on a disposable VM.
 param(
-    [Parameter(Mandatory)][ValidateSet('raw', 'swap', 'swap-tight')][string]$Test,
+    [Parameter(Mandatory)][ValidateSet('raw', 'overflow', 'swap', 'swap-tight')][string]$Test,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Tests
 )
@@ -48,10 +48,14 @@ try {
             $global:LASTEXITCODE = if ($q -match "${counter}:\s+[1-9]") { 0 } else { 1 }
         }
         Step 'start swap on the used disk' { & "$Package\wramctl.exe" start }
+    } elseif ($Test -eq 'overflow') {
+        # Little RAM allowed, so most of the disk lives in the overflow file.
+        Step 'install' { & "$Package\wramctl.exe" install --no-swap --disk 2048 --limit 256 }
+        Step 'raw I/O' { & "$Tests\wramtest.exe" raw 90 }
     } else {
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
         if ($Test -eq 'swap') { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 } }
-        else { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 --limit 768 } } # must refuse writes, safely
+        else { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 --limit 768 } } # must overflow heavily
         Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 }
         Step 'boot service' {
             sc.exe start WRamSvc; $global:LASTEXITCODE = 0

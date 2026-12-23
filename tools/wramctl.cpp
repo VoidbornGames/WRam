@@ -8,6 +8,7 @@
 #include <initguid.h>
 #include <devpkey.h>
 #include <psapi.h>
+#include <sddl.h>
 #include <algorithm>
 #include <map>
 
@@ -140,6 +141,64 @@ static DWORD create_pagefile(const std::wstring &vol)
     return 0;
 }
 
+static std::wstring overflow_drive() // "E:", or "" if not configured
+{
+    wchar_t v[8] = L"";
+    DWORD n = sizeof(v);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, SVC_KEY, L"OverflowDrive", RRF_RT_REG_SZ, nullptr, v, &n) ? L"" : v;
+}
+
+static std::wstring overflow_file(const std::wstring &drive) { return drive + L"\\wram-overflow.sys"; }
+
+// Drives that hold a Windows pagefile. Windows keeps those disks and their
+// drivers ready for swapping at all times, which the overflow file relies on.
+static std::vector<std::wstring> pagefile_drives()
+{
+    std::vector<std::wstring> v;
+    for (auto &p : page_files())
+        if (p.name.size() > 6 && p.name.compare(0, 4, L"\\??\\") == 0 && p.name[5] == L':')
+            v.push_back(std::wstring(1, (wchar_t)towupper(p.name[4])) + L":");
+    return v;
+}
+
+// Creates the overflow file and hands it to the driver.
+static DWORD start_overflow(const Disk &d)
+{
+    WrStats st;
+    if (!read_stats(d, st)) return ERROR_DEV_NOT_EXIST;
+    if (st.disk_bytes) return 0;
+    std::wstring drive = overflow_drive(), file = overflow_file(drive);
+    if (drive.empty()) { fwprintf(stderr, L"no overflow drive is configured\n"); return ERROR_NOT_READY; }
+    auto ok = pagefile_drives();
+    if (std::find(ok.begin(), ok.end(), drive) == ok.end()) {
+        fwprintf(stderr, L"%ls no longer has a Windows pagefile\n", drive.c_str());
+        return ERROR_NOT_READY;
+    }
+
+    // It will hold programs' memory, so only SYSTEM and administrators may read
+    // it. Always start from a new file, never one somebody else left there.
+    if (!DeleteFileW(file.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return GetLastError();
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), nullptr, FALSE};
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;SY)(A;;FA;;;BA)", SDDL_REVISION_1,
+                                                              &sa.lpSecurityDescriptor, nullptr)) return GetLastError();
+    {
+        Handle h(CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &sa, CREATE_NEW,
+                             FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM, nullptr));
+        DWORD e = GetLastError(), got;
+        LocalFree(sa.lpSecurityDescriptor);
+        if (!h) return e;
+        USHORT none = COMPRESSION_FORMAT_NONE; // the folder may be set to compress new files
+        DeviceIoControl(h, FSCTL_SET_COMPRESSION, &none, sizeof(none), nullptr, 0, &got, nullptr);
+    }
+    DWORD nt = attach_overflow(d, L"\\??\\" + file);
+    if (nt) {
+        fwprintf(stderr, L"the driver could not use %ls: NTSTATUS 0x%08lX\n", file.c_str(), nt);
+        DeleteFileW(file.c_str());
+        return RtlNtStatusToDosError((NTSTATUS)nt);
+    }
+    return 0;
+}
+
 // Safe to repeat: every step is skipped if already done.
 static DWORD start_swap(DWORD wait_ms)
 {
@@ -157,6 +216,10 @@ static DWORD start_swap(DWORD wait_ms)
         if (vol.empty()) return ERROR_UNRECOGNIZED_VOLUME;
     }
     if (page_file_on(vol)) return 0;
+
+    // Never swap without overflow: running out of room would freeze Windows.
+    DWORD oe = start_overflow(d);
+    if (oe) return oe;
 
     wchar_t fs[32] = L"";
     if (!GetVolumeInformationW((vol + L"\\").c_str(), nullptr, 0, nullptr, nullptr, nullptr, fs, 32) || _wcsicmp(fs, L"NTFS")) {
@@ -376,7 +439,7 @@ static void explain_device_problem()
 struct Options {
     DWORD disk = 0, limit = 0, reserve = 64, min_avail = 20;
     bool no_swap = false, service = false;
-    std::wstring inf;
+    std::wstring inf, overflow;
 };
 
 static DWORD ram_mb()
@@ -388,13 +451,28 @@ static DWORD ram_mb()
 
 static void cmd_install(Options o)
 {
-    // With limit > disk, even a disk full of incompressible data fits, so
-    // writes are refused only if Windows itself runs out of memory.
     if (!o.disk) o.disk = ram_mb() / 2;
-    if (!o.limit) o.limit = o.disk + o.disk / 10 + 16;
+    if (!o.limit) o.limit = o.disk / 2;
     if (o.disk < 64) die(0, L"--disk must be at least 64 MB");
     if ((uint64_t)o.limit * 10 > (uint64_t)ram_mb() * 8) die(0, L"the memory limit (%lu MB) must stay below 80%% of RAM", o.limit);
     if (o.reserve > o.limit) die(0, L"--reserve must not exceed the memory limit");
+
+    auto drives = pagefile_drives();
+    if (drives.empty())
+        die(0, L"Windows has no normal pagefile. WRam needs one, however small, on the drive\n"
+               L"that will hold its overflow file. Add it in System Properties and reboot");
+    if (o.overflow.empty()) o.overflow = drives[0];
+    if (std::find(drives.begin(), drives.end(), o.overflow) == drives.end())
+        die(0, L"%ls has no Windows pagefile. The overflow file must share a drive with one, because\n"
+               L"Windows keeps such drives ready for swapping. Usable now: %ls", o.overflow.c_str(), drives[0].c_str());
+    ULARGE_INTEGER avail = {};
+    GetDiskFreeSpaceExW((o.overflow + L"\\").c_str(), &avail, nullptr, nullptr);
+    if (GetFileAttributesW(overflow_file(o.overflow).c_str()) == INVALID_FILE_ATTRIBUTES &&
+        (avail.QuadPart >> 20) < (uint64_t)o.disk + 2048)
+        die(0, L"%ls needs %lu MB free for the overflow file, plus 2 GB to spare", o.overflow.c_str(), o.disk);
+    LSTATUS re = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SVC_KEY, L"OverflowDrive", REG_SZ, o.overflow.c_str(),
+                                 (DWORD)(o.overflow.size() + 1) * sizeof(wchar_t));
+    if (re) die(re, L"cannot save the settings");
 
     set_dword(DRV_KEY, WRAM_REG_DISK_MB, o.disk);
     set_dword(DRV_KEY, WRAM_REG_LIMIT_MB, o.limit);
@@ -429,7 +507,11 @@ static void cmd_install(Options o)
         explain_device_problem();
         die(reboot ? ERROR_SUCCESS_REBOOT_REQUIRED : ERROR_DEV_NOT_EXIST, L"the WRam disk did not appear");
     }
-    if (o.no_swap) return;
+    if (o.no_swap) {
+        DWORD oe = start_overflow(d);
+        if (oe) die(oe, L"cannot start the overflow file");
+        return;
+    }
 
     set_dword(SVC_KEY, L"Lite", 0);
     install_service();
@@ -453,6 +535,9 @@ static void cmd_uninstall()
         ExitProcess(ERROR_SUCCESS_REBOOT_REQUIRED);
     }
     bool reboot = remove_devices();
+    std::wstring drive = overflow_drive();
+    if (!drive.empty() && !DeleteFileW(overflow_file(drive).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
+        wprintf(L"Delete %ls yourself after a reboot.\n", overflow_file(drive).c_str());
     wprintf(reboot ? L"Removed; reboot to finish.\n" : L"Removed.\n");
 }
 
@@ -481,7 +566,9 @@ static int usage()
            L"  install [--disk MB] [--limit MB] [--reserve MB] [--inf PATH] [--no-swap]\n"
            L"      Install the driver, start swapping to compressed RAM, and do so at every boot.\n"
            L"      --disk     swap space to offer          (default: half of RAM)\n"
-           L"      --limit    most RAM it may ever use     (default: disk + 10%)\n"
+           L"      --limit    most RAM it may ever use     (default: half of --disk)\n"
+           L"      --overflow drive for what does not fit in RAM, such as E:\n"
+           L"                 (default: the drive with the Windows pagefile)\n"
            L"      --reserve  RAM set aside for emergencies (default: 64)\n"
            L"      --no-swap  only create the disk\n"
            L"  start        Create the pagefile now (the boot service does this)\n"
@@ -518,6 +605,13 @@ int wmain(int argc, wchar_t **argv)
         else if (a == L"--no-swap") o.no_swap = true;
         else if (a == L"--service") o.service = true;
         else if (a == L"--inf" && i + 1 < argc) o.inf = argv[++i];
+        else if (a == L"--overflow" && i + 1 < argc) {
+            o.overflow = argv[++i];
+            while (!o.overflow.empty() && o.overflow.back() == L'\\') o.overflow.pop_back();
+            if (o.overflow.size() == 1) o.overflow += L':';
+            if (o.overflow.size() != 2 || !iswalpha(o.overflow[0]) || o.overflow[1] != L':') die(0, L"--overflow needs a drive such as E:");
+            o.overflow[0] = (wchar_t)towupper(o.overflow[0]);
+        }
         else return usage();
     }
 

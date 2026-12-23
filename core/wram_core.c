@@ -9,17 +9,21 @@
 #define CLASSES (WR_PAGE / CLASS_STEP)
 #define NIL 0xFFFFFFFFu
 #define STRIPES 1024u /* power of two */
+#define DISK_STRIPES 64u /* power of two */
 #define CACHE_SLABS 16u /* empty slabs kept beyond the reserve, to damp churn */
 
 /* Page location, packed in 64 bits:
- *   63..62 kind | 61..32 slab | 25..16 slot | 12..0 length
- * KIND_SAME keeps the repeated 32-bit value in the low half instead. */
+ *   63..61 kind | 60..32 slab | 25..16 slot | 12..0 length
+ * KIND_SAME keeps the repeated 32-bit value in the low half instead, and
+ * KIND_DISK needs nothing more. */
 #define KIND_NONE 0ull
 #define KIND_SAME 1ull
-#define KIND_LZ 2ull
-#define KIND_RAW 3ull
-#define LOC_KIND(l) ((l) >> 62)
-#define LOC_SLAB(l) ((uint32_t)((l) >> 32) & 0x3FFFFFFFu)
+#define KIND_DISK 2ull
+#define KIND_LZ 3ull /* this kind and up own a slot */
+#define KIND_RAW 4ull
+#define KIND_SHIFT 61
+#define LOC_KIND(l) ((l) >> KIND_SHIFT)
+#define LOC_SLAB(l) ((uint32_t)((l) >> 32) & 0x1FFFFFFFu)
 #define LOC_SLOT(l) ((uint32_t)((l) >> 16) & 0x3FFu)
 #define LOC_LEN(l) ((uint32_t)(l) & 0x1FFFu)
 
@@ -50,6 +54,10 @@ struct WrStore {
     Stripe *stripes;
     Scratch **scratch;
     uint32_t cpus;
+
+    /* Held across file I/O, so that a page's place in the overflow file is never
+     * read while it is being rewritten. Taken before any spin lock. */
+    WpMutex disk_lock[DISK_STRIPES];
 
     Class cls[CLASSES];
 
@@ -242,6 +250,7 @@ static void account(WrStore *s, uint64_t loc, int64_t sign)
 {
     switch (LOC_KIND(loc)) {
     case KIND_SAME: WpAdd(&s->st.pages_same, sign); break;
+    case KIND_DISK: WpAdd(&s->st.pages_disk, sign); break;
     case KIND_LZ: WpAdd(&s->st.pages_compressed, sign); WpAdd(&s->st.payload_bytes, sign * LOC_LEN(loc)); break;
     case KIND_RAW: WpAdd(&s->st.pages_raw, sign); WpAdd(&s->st.payload_bytes, sign * LOC_LEN(loc)); break;
     default: break;
@@ -281,7 +290,7 @@ static WrStatus write_page(WrStore *s, uint64_t page, const void *src, Scratch *
     memcpy(&v, sc->page, 4);
     for (i = 4; i < WR_PAGE && !memcmp(sc->page + i, &v, 4); i += 4) ;
     if (i == WR_PAGE) {
-        loc = KIND_SAME << 62 | v;
+        loc = KIND_SAME << KIND_SHIFT | v;
         replace(s, page, loc, hash ^ mix(loc));
         return WR_OK;
     }
@@ -295,7 +304,7 @@ static WrStatus write_page(WrStore *s, uint64_t page, const void *src, Scratch *
         if (!sl) { WpAdd(&s->st.err_nomem, 1); return WR_ENOMEM; }
         p = slot_ptr(sl, slot);
         memcpy(p, kind == KIND_LZ ? sc->blob : sc->page, len);
-        loc = kind << 62 | (uint64_t)sl->id << 32 | (uint64_t)slot << 16 | len;
+        loc = kind << KIND_SHIFT | (uint64_t)sl->id << 32 | (uint64_t)slot << 16 | len;
 
         /* Prove the stored bytes turn back into the page before accepting it. */
         if (kind == KIND_LZ
@@ -327,6 +336,7 @@ static WrStatus read_page(WrStore *s, uint64_t page, void *dst, Scratch *sc)
     }
     WpRelease(l);
     if (!ok) return WR_ECORRUPT;
+    if (LOC_KIND(e.loc) == KIND_DISK) return WR_ONDISK;
 
     switch (LOC_KIND(e.loc)) {
     case KIND_NONE:
@@ -342,6 +352,7 @@ static WrStatus read_page(WrStore *s, uint64_t page, void *dst, Scratch *sc)
         break;
     default:
         if (len != WR_PAGE) return WR_ECORRUPT;
+        if (LOC_KIND(e.loc) != KIND_RAW) return WR_ECORRUPT;
         memcpy(sc->page, sc->blob, WR_PAGE);
         break;
     }
@@ -370,7 +381,58 @@ WrStatus WrRead(WrStore *s, uint64_t page, void *dst)
     c = WpEnter();
     r = read_page(s, page, dst, s->scratch[c.cpu]);
     WpLeave(c);
-    WpAdd(&s->st.reads, 1);
+    if (r != WR_ONDISK) WpAdd(&s->st.reads, 1);
+    if (r == WR_ECORRUPT) WpAdd(&s->st.err_corrupt, 1);
+    return r;
+}
+
+WrStatus WrWriteDisk(WrStore *s, uint64_t page, const void *src, void *buf, WrDiskIo io, void *ctx)
+{
+    const uint64_t loc = KIND_DISK << KIND_SHIFT;
+    WpMutex *m = &s->disk_lock[page & (DISK_STRIPES - 1)];
+    uint64_t hash;
+    int ok;
+
+    if (page >= s->pages) return WR_ERANGE;
+    memcpy(buf, src, WR_PAGE); /* same reason as in write_page: src can change */
+    hash = WzHash64(buf, WR_PAGE, page);
+    WpMutexTake(m);
+    ok = io(ctx, 1, page, buf);
+    /* If the write failed and an older copy was in the file, that copy may be
+     * damaged. Its checksum no longer matches then, so it cannot be returned. */
+    if (ok) {
+        WpCtx c = WpEnter();
+        replace(s, page, loc, hash ^ mix(loc));
+        WpLeave(c);
+    }
+    WpMutexGive(m);
+    WpAdd(ok ? &s->st.disk_writes : &s->st.err_disk, 1);
+    return ok ? WR_OK : WR_EIO;
+}
+
+WrStatus WrReadDisk(WrStore *s, uint64_t page, void *dst, void *buf, WrDiskIo io, void *ctx)
+{
+    WpMutex *m = &s->disk_lock[page & (DISK_STRIPES - 1)];
+    WpLock *l = &s->stripes[page & (STRIPES - 1)].lock;
+    WrStatus r;
+    WpCtx c;
+    Entry e;
+
+    if (page >= s->pages) return WR_ERANGE;
+    WpMutexTake(m);
+    c = WpEnter();
+    WpAcquire(l);
+    e = s->table[page];
+    WpRelease(l);
+    WpLeave(c);
+    if (LOC_KIND(e.loc) != KIND_DISK) r = WR_RETRY;
+    else if (!io(ctx, 0, page, buf)) r = WR_EIO;
+    else if ((WzHash64(buf, WR_PAGE, page) ^ mix(e.loc)) != e.check) r = WR_ECORRUPT;
+    else r = WR_OK;
+    WpMutexGive(m);
+
+    if (r == WR_OK) { memcpy(dst, buf, WR_PAGE); WpAdd(&s->st.disk_reads, 1); }
+    if (r == WR_EIO) WpAdd(&s->st.err_disk, 1);
     if (r == WR_ECORRUPT) WpAdd(&s->st.err_corrupt, 1);
     return r;
 }
@@ -420,8 +482,8 @@ WrStatus WrCreate(WrStore **out, uint64_t pages, uint64_t limit_bytes, uint64_t 
 
     *out = NULL;
     if (reserve_bytes > limit_bytes) reserve_bytes = limit_bytes;
-    /* Page numbers are kept in 32 bits (owner tags) and slab ids in 30. */
-    if (pages == 0 || pages >= NIL || slabs == 0 || slabs >= 0x3FFFFFFFu) return WR_ERANGE;
+    /* Page numbers are kept in 32 bits (owner tags) and slab ids in 29. */
+    if (pages == 0 || pages >= NIL || slabs == 0 || slabs >= 0x1FFFFFFFu) return WR_ERANGE;
     s = (WrStore *)WpAlloc(sizeof(*s));
     if (!s) return WR_ENOMEM;
 
@@ -441,6 +503,7 @@ WrStatus WrCreate(WrStore **out, uint64_t pages, uint64_t limit_bytes, uint64_t 
     for (i = 0; i < pages; i++) s->table[i].check = none_check(i);
     for (i = 0; i < STRIPES; i++) WpLockInit(&s->stripes[i].lock);
     for (i = 0; i < CLASSES; i++) { WpLockInit(&s->cls[i].lock); s->cls[i].partial = NIL; }
+    for (i = 0; i < DISK_STRIPES; i++) WpMutexInit(&s->disk_lock[i]);
     WpLockInit(&s->slab_lock);
     for (i = 0; i < slabs; i++) s->ids[i] = (uint32_t)(slabs - 1 - i);
     s->id_count = (uint32_t)slabs;

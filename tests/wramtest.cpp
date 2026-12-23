@@ -122,6 +122,8 @@ static int swap_test(uint64_t mb, int seconds)
     uint64_t each = pages / n;
     std::atomic<ULONGLONG> until{0};
     std::atomic<unsigned> filled{0};
+    // Shows whether the machine is slow or stuck, and where.
+    std::thread([] { for (;;) { Sleep(20000); printf("--- still running, %llu checks\n", g_checked.load()); print_status(); } }).detach();
     std::vector<std::thread> t;
     for (unsigned w = 0; w < n; w++)
         t.emplace_back([&, w] {

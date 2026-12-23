@@ -5,7 +5,8 @@
  *     compared byte for byte with the data being written.
  *   - WrRead returns WR_OK only if the decoded page matches the 64-bit checksum
  *     taken at write time. On a mismatch the destination is left untouched.
- *   - A failed write leaves the previous contents of the page in place.
+ *   - A write refused for lack of memory leaves the previous contents in place.
+ *   - Pages sent to the overflow file carry the same checksum as pages in RAM.
  */
 #ifndef WRAM_CORE_H
 #define WRAM_CORE_H
@@ -18,7 +19,10 @@ typedef enum {
     WR_OK = 0,
     WR_ENOMEM,   /* memory limit reached, or the OS refused an allocation */
     WR_ECORRUPT, /* stored data failed verification */
-    WR_ERANGE    /* page index outside the store */
+    WR_ERANGE,   /* page index outside the store */
+    WR_ONDISK,   /* read: the page is in the overflow file, use WrReadDisk */
+    WR_RETRY,    /* the page moved back to RAM meanwhile, use WrRead */
+    WR_EIO       /* the overflow file reported an error */
 } WrStatus;
 
 /* Shared with user mode through the stats ioctl: fixed-width fields only. */
@@ -37,6 +41,11 @@ typedef struct {
     int64_t err_nomem;        /* writes refused because memory ran out */
     int64_t err_corrupt;      /* reads refused because verification failed */
     int64_t err_verify;       /* encodings rejected by the write-time check */
+    int64_t pages_disk;       /* pages currently in the overflow file */
+    int64_t disk_bytes;       /* size of the overflow file, 0 if none (set by the driver) */
+    int64_t disk_reads;
+    int64_t disk_writes;
+    int64_t err_disk;         /* overflow file I/O errors */
 } WrStats;
 
 typedef struct WrStore WrStore;
@@ -45,6 +54,15 @@ WrStatus WrCreate(WrStore **out, uint64_t pages, uint64_t limit_bytes, uint64_t 
 void WrDestroy(WrStore *s);
 WrStatus WrWrite(WrStore *s, uint64_t page, const void *src);
 WrStatus WrRead(WrStore *s, uint64_t page, void *dst);
+
+/* Overflow file. Page n always lives at byte n * 4096, so there is nothing to
+ * allocate and it can never be full. These calls block and need PASSIVE_LEVEL.
+ * buf is a private page-sized buffer; io moves it to or from the file and
+ * returns nonzero on success. */
+typedef int (*WrDiskIo)(void *ctx, int write, uint64_t page, void *buf);
+WrStatus WrWriteDisk(WrStore *s, uint64_t page, const void *src, void *buf, WrDiskIo io, void *ctx);
+WrStatus WrReadDisk(WrStore *s, uint64_t page, void *dst, void *buf, WrDiskIo io, void *ctx);
+
 WrStatus WrDiscard(WrStore *s, uint64_t page, uint64_t count);
 void WrGetStats(WrStore *s, WrStats *out);
 

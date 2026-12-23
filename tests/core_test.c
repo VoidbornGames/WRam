@@ -169,6 +169,69 @@ static void test_exhaustion(void)
     CHECK(g_live == 0);
 }
 
+/* With an overflow file no write may ever fail, however little RAM there is,
+ * and threads may mix RAM and file copies of the same page freely. */
+enum { OV_PAGES = 1500 };
+static uint8_t (*g_file)[WR_PAGE];
+static int file_io(void *ctx, int write, uint64_t page, void *buf)
+{
+    (void)ctx;
+    if (write) memcpy(g_file[page], buf, WR_PAGE); else memcpy(buf, g_file[page], WR_PAGE);
+    return 1;
+}
+static WrStatus put(WrStore *s, uint64_t page, const void *src)
+{
+    uint8_t buf[WR_PAGE];
+    WrStatus r = WrWrite(s, page, src);
+    return r == WR_ENOMEM ? WrWriteDisk(s, page, src, buf, file_io, NULL) : r;
+}
+static WrStatus get(WrStore *s, uint64_t page, void *dst)
+{
+    uint8_t buf[WR_PAGE];
+    WrStatus r;
+    do {
+        r = WrRead(s, page, dst);
+        if (r == WR_ONDISK) r = WrReadDisk(s, page, dst, buf, file_io, NULL);
+    } while (r == WR_RETRY);
+    return r;
+}
+static DWORD WINAPI overflow_worker(void *arg);
+typedef struct { WrStore *s; uint32_t cpu; int ops; } Worker;
+static void test_overflow(int ops)
+{
+    enum { T = 8 };
+    Worker w[T];
+    HANDLE h[T];
+    uint8_t a[WR_PAGE], b[WR_PAGE];
+    WrStore *s;
+    WrStats st;
+    uint64_t i;
+    g_file = calloc(OV_PAGES, WR_PAGE);
+    CHECK(WrCreate(&s, OV_PAGES, 1 << 20, 256 << 10) == WR_OK); /* room for about a third */
+    for (i = 0; i < T; i++) {
+        w[i].s = s; w[i].cpu = (uint32_t)i; w[i].ops = ops;
+        h[i] = CreateThread(NULL, 0, overflow_worker, &w[i], 0, NULL);
+    }
+    WaitForMultipleObjects(T, h, TRUE, INFINITE);
+    for (i = 0; i < T; i++) CloseHandle(h[i]);
+    WrGetStats(s, &st);
+    CHECK(st.disk_writes > 0 && st.disk_reads > 0 && st.err_corrupt == 0 && st.err_disk == 0);
+
+    /* Damage in the file is caught like damage in RAM. */
+    for (i = 0; LOC_KIND(s->table[i].loc) != KIND_DISK; i++) ;
+    g_file[i][123] ^= 4;
+    memset(b, 0x5A, WR_PAGE);
+    memcpy(a, b, WR_PAGE);
+    CHECK(get(s, i, b) == WR_ECORRUPT && !memcmp(a, b, WR_PAGE));
+
+    CHECK(WrDiscard(s, 0, OV_PAGES) == WR_OK);
+    WrGetStats(s, &st);
+    CHECK(st.pages_disk == 0 && st.payload_bytes == 0 && s->empty_count == s->slab_count);
+    WrDestroy(s);
+    CHECK(g_live == 0);
+    free(g_file);
+}
+
 /* Flip bits in stored data and in the page table. Each must be reported as
  * corrupt (or, for an untouched meaning, still return the right bytes). */
 static void test_bitflips(int rounds)
@@ -181,6 +244,7 @@ static void test_bitflips(int rounds)
     CHECK(WrCreate(&s, N, 16ull << 20, 0) == WR_OK);
     for (i = 0; i < N; i++) { fill(a, i + 1); CHECK(WrWrite(s, i, a) == WR_OK); }
     memset(sentinel, 0x5A, WR_PAGE);
+    g_file = calloc(N, WR_PAGE);
     for (k = 0; k < rounds; k++) {
         uint64_t p = rng(&r) % N, loc = s->table[p].loc;
         uint8_t *target, bit = (uint8_t)(1u << (rng(&r) % 8));
@@ -191,7 +255,7 @@ static void test_bitflips(int rounds)
             target = (uint8_t *)&s->table[p] + rng(&r) % sizeof(Entry);
         *target ^= bit;
         memcpy(b, sentinel, WR_PAGE);
-        w = WrRead(s, p, b);
+        w = get(s, p, b); /* a flip can also claim that the page is in the file */
         fill(a, p + 1);
         if (w == WR_OK) CHECK(!memcmp(a, b, WR_PAGE));
         else { CHECK(w == WR_ECORRUPT && !memcmp(b, sentinel, WR_PAGE)); caught++; }
@@ -218,6 +282,7 @@ static void test_bitflips(int rounds)
       CHECK(g_fatals == 1);
       (void)t; }
     WrDestroy(s);
+    free(g_file);
 }
 
 /* The source page changes while it is written: the result must be one readable
@@ -251,7 +316,6 @@ static void test_moving_source(int rounds)
 
 /* Threads share slabs, stripes and even pages. Each page's first 8 bytes name
  * the seed of the rest, so any mixture of two writes is caught. */
-typedef struct { WrStore *s; uint32_t cpu; int ops; } Worker;
 static void stamp(uint8_t *p, uint64_t seed) { fill(p, seed); memcpy(p, &seed, 8); }
 static DWORD WINAPI worker(void *arg)
 {
@@ -265,6 +329,26 @@ static DWORD WINAPI worker(void *arg)
         if (op < 7) { stamp(a, rng(&r) | 1); CHECK(WrWrite(w->s, p, a) == WR_OK); }
         else if (op < 15) {
             CHECK(WrRead(w->s, p, b) == WR_OK);
+            memcpy(&seed, b, 8);
+            if (seed) stamp(a, seed); else memset(a, 0, WR_PAGE);
+            CHECK(!memcmp(a, b, WR_PAGE));
+        } else CHECK(WrDiscard(w->s, p, 1) == WR_OK);
+    }
+    return 0;
+}
+static DWORD WINAPI overflow_worker(void *arg)
+{
+    Worker *w = arg;
+    uint64_t r = 900 + w->cpu, seed;
+    uint8_t a[WR_PAGE], b[WR_PAGE];
+    int k;
+    g_wp_cpu = w->cpu;
+    for (k = 0; k < w->ops; k++) {
+        /* half the traffic on a few pages, to force collisions */
+        uint64_t p = rng(&r) % (rng(&r) % 2 ? OV_PAGES : 20), op = rng(&r) % 32;
+        if (op < 15) { stamp(a, rng(&r) | 1); CHECK(put(w->s, p, a) == WR_OK); }
+        else if (op < 31) {
+            CHECK(get(w->s, p, b) == WR_OK);
             memcpy(&seed, b, 8);
             if (seed) stamp(a, seed); else memset(a, 0, WR_PAGE);
             CHECK(!memcmp(a, b, WR_PAGE));
@@ -332,6 +416,7 @@ int main(int argc, char **argv)
     RUN(test_bitflips(20000 * scale));
     RUN(test_moving_source(50000 * scale));
     RUN(test_threads(50000 * scale));
+    RUN(test_overflow(50000 * scale));
     RUN(bench());
     printf("all core tests passed\n");
     return 0;

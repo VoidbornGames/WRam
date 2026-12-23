@@ -39,6 +39,7 @@ std::wstring error_text(DWORD err);
 // stats request behind it, so no other disk can ever be mistaken for it.
 bool find_disk(Disk &d);
 bool read_stats(const Disk &d, WrStats &st);
+DWORD attach_overflow(const Disk &d, const std::wstring &nt_path); // NTSTATUS
 Handle open_disk(const Disk &d, DWORD flags = 0);
 
 // "\\?\Volume{guid}" (no trailing backslash) of the volume on that disk, or "".
