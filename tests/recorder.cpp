@@ -25,6 +25,14 @@ struct Thread { // SYSTEM_THREAD_INFORMATION, x64
 };
 struct Seen { uint64_t tid; int64_t cpu; uint32_t switches; };
 
+// Milliseconds the machine has been awake. Time spent hibernating is not a stall.
+static ULONGLONG awake_ms()
+{
+    ULONGLONG t = 0;
+    QueryUnbiasedInterruptTime(&t);
+    return t / 10000;
+}
+
 static char *g_text;
 static size_t g_len;
 static const size_t TEXT_MAX = 2 << 20;
@@ -71,7 +79,7 @@ static DWORD WINAPI ask_driver(void *)
     if (!find_disk(d)) return 0;
     for (;;) {
         WrStats st;
-        if (read_stats(d, st)) { g_wram = st; g_wram_at = GetTickCount64(); }
+        if (read_stats(d, st)) { g_wram = st; g_wram_at = awake_ms(); }
         Sleep(1000);
     }
 }
@@ -194,12 +202,12 @@ int recorder(DWORD pid, const char *dump_path)
     g_len = 0;
     pr->recorder_ready = 1;
 
-    ULONGLONG t0 = GetTickCount64(), moved = t0;
+    ULONGLONG t0 = awake_ms(), moved = t0;
     LONG64 last = -1;
     int n = 0;
     bool stalled = false;
     while (WaitForSingleObject(test, 1000) == WAIT_TIMEOUT) {
-        ULONGLONG now = GetTickCount64();
+        ULONGLONG now = awake_ms();
         uint32_t perf[256] = {};
         uint64_t list[32] = {};
         NtQuerySystemInformation((SYSTEM_INFORMATION_CLASS)2, perf, sizeof(perf), nullptr);
@@ -226,11 +234,11 @@ int recorder(DWORD pid, const char *dump_path)
         TerminateProcess(test, 98);
         break;
     }
-    ULONGLONG killed = GetTickCount64();
+    ULONGLONG killed = awake_ms();
     WaitForSingleObject(test, 120000);
     if (!stalled) { printf("recorder: no stall in %d s\n", n); return 0; }
 
-    printf("RECORDER: no progress for %d s; test ended, machine back after %llu s\n", STALL_SECONDS, (GetTickCount64() - killed) / 1000);
+    printf("RECORDER: no progress for %d s; test ended, machine back after %llu s\n", STALL_SECONDS, (awake_ms() - killed) / 1000);
     if (dump) printf("live dump: %s, status 0x%08lx\n", job.done ? "finished" : "still running", job.done ? job.status : 0);
     fwrite(g_text, 1, g_len, stdout);
     printf("=== timeline, MB unless noted (every second near the stall)\n"

@@ -67,17 +67,11 @@ jobs:
         test: [raw, overflow, swap, swap-tight]
         attempt: [1]
         # Some Server 2025 machines have a very slow drive: a swap run can take 20
-        # minutes there and print nothing until the end. Repeat the runs to meet
-        # both kinds, and compare with runs that do not use WRam.
+        # minutes there and print nothing until the end, with or without WRam.
         include:
           - { os: windows-2025, test: swap, attempt: 2 }
-          - { os: windows-2025, test: swap, attempt: 3 }
           - { os: windows-2025, test: swap-tight, attempt: 2 }
-          - { os: windows-2025, test: swap-tight, attempt: 3 }
           - { os: windows-2025, test: baseline, attempt: 1 }
-          - { os: windows-2025, test: baseline, attempt: 2 }
-          - { os: windows-2025, test: baseline, attempt: 3 }
-          - { os: windows-2025, test: baseline, attempt: 4 }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -88,10 +82,49 @@ jobs:
         shell: pwsh
         run: .\tests\kernel.ps1 -Test ${{ matrix.test }} -Package "$PWD\wram" -Tests "$PWD\tests-bin"
 
+  windows10:
+    name: Windows 10 LTSC in a VM
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    env:
+      # Microsoft's evaluation image of the release that LTSC 2021 users run.
+      ISO_URL: https://software-download.microsoft.com/download/pr/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
+      ISO_SHA256: e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: wram-x64, path: payload }
+      - uses: actions/download-artifact@v5
+        with: { name: tests, path: payload }
+      - name: Prepare the host
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+          sudo chmod 666 /dev/kvm
+          mkdir work
+          df -h . ; free -g
+      - name: Download Windows from Microsoft
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o windows.iso "$ISO_URL"
+          echo "$ISO_SHA256  windows.iso" | sha256sum -c
+      - name: Install Windows and test WRam in it
+        run: |
+          cp tests/vm/guest.ps1 tests/vm/autounattend.xml payload/
+          python3 tests/vm/run.py windows.iso payload work
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: vm-screens
+          path: |
+            work/screens
+            work/serial.log
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: kernel
+    needs: [kernel, windows10]
     runs-on: windows-2022
     permissions:
       contents: write
