@@ -2,7 +2,7 @@
 # memory stack. DO NOT RUN ON A MACHINE YOU CARE ABOUT: it trusts a throwaway
 # certificate and deliberately exhausts memory. CI runs it on a disposable VM.
 param(
-    [Parameter(Mandatory)][ValidateSet('raw', 'overflow', 'swap', 'swap-tight')][string]$Test,
+    [Parameter(Mandatory)][ValidateSet('raw', 'overflow', 'swap', 'swap-tight', 'baseline')][string]$Test,
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Tests
 )
@@ -31,27 +31,33 @@ try {
         }
     }
     if ($Test -eq 'raw') {
-        # Driver Verifier without a reboot. The newer /dif command covers special
-        # pool, IRQL, pool tracking, security and miscellaneous checks. Server 2022
-        # only has /volatile, which checks IRQL and locking but not our pool use.
+        # Driver Verifier without a reboot. Server 2022 can check IRQL and lock use
+        # through /volatile, which has to come before the driver loads. Server 2025
+        # needs /dif, which may turn a driver down, so there it is best effort.
         $dif = [Environment]::OSVersion.Version.Build -ge 26100
-        Step 'driver verifier' {
-            if ($dif) { verifier /dif 1 2 4 9 12 /now /driver wram.sys }
-            else { verifier /volatile /adddriver wram.sys | Out-Null; verifier /volatile /flags 0x82B }
-        } -MayFail
+        if (-not $dif) {
+            Step 'driver verifier' { verifier /volatile /adddriver wram.sys | Out-Null; verifier /volatile /flags 0x82B } -MayFail
+        }
         Step 'install' { & "$Package\wramctl.exe" install --no-swap --disk 2048 --limit 2400 }
+        if ($dif) { Step 'driver verifier' { verifier /dif 1 2 4 9 12 /now /driver wram.sys } -MayFail }
         Step 'raw I/O' { & "$Tests\wramtest.exe" raw 90 }
-        Step 'verifier really watched the driver' {
+        Step 'did the verifier watch the driver' {
             $q = verifier /query | Out-String
-            $q -split "`n" | Select-String 'Raise IRQLs|Acquire Spin|Pool Allocations (Att|Succ|Failed:)|MODULE|Peak Pool|\[X\]' | ForEach-Object { "$_".Trim() }
-            $counter = if ($dif) { 'Pool Allocations Attempted' } else { 'Acquire Spin Locks' }
-            $global:LASTEXITCODE = if ($q -match "${counter}:\s+[1-9]") { 0 } else { 1 }
+            $q -split "`n" | Select-String 'Raise IRQLs|Acquire Spin|Pool Allocations (Att|Failed:)' | ForEach-Object { "$_".Trim() }
+            $seen = $q -match '(Acquire Spin Locks|Pool Allocations Attempted):\s+[1-9]'
+            "verifier active: $seen"
+            $global:LASTEXITCODE = if ($seen -or $dif) { 0 } else { 1 }
         }
         Step 'start swap on the used disk' { & "$Package\wramctl.exe" start }
     } elseif ($Test -eq 'overflow') {
         # Little RAM allowed, so most of the disk lives in the overflow file.
         Step 'install' { & "$Package\wramctl.exe" install --no-swap --disk 2048 --limit 256 }
         Step 'raw I/O' { & "$Tests\wramtest.exe" raw 90 }
+    } elseif ($Test -eq 'baseline') {
+        # The swap test without WRam: tells our faults from the machine's.
+        $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+        Step 'ordinary pagefile' { & "$Tests\wramtest.exe" pagefile 8152 }
+        Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 }
     } else {
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
         if ($Test -eq 'swap') { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 } }
@@ -83,8 +89,9 @@ Step 'system events' {
 } -MayFail
 
 # Annotations are readable without signing in to GitHub.
+# GitHub cuts them off at 4 KB, so keep the end, where the results are.
 $text = (Get-Content $log -Raw).Trim()
-if ($text.Length -gt 60000) { $text = $text.Substring($text.Length - 60000) }
+if ($text.Length -gt 3600) { $text = $text.Substring($text.Length - 3600) }
 $text = $text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A'
 "::$(if ($failure) { 'error' } else { 'notice' }) title=Kernel test ($Test)::$text"
 if ($failure) { exit 1 }

@@ -55,15 +55,27 @@ jobs:
           if-no-files-found: error
 
   kernel:
-    name: Kernel ${{ matrix.test }} on ${{ matrix.os }}
+    name: Kernel ${{ matrix.test }} on ${{ matrix.os }} (${{ matrix.attempt }})
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
         test: [raw, overflow, swap, swap-tight]
+        attempt: [1]
+        # Server 2025 stalls in some swap runs. Repeat them, and compare with runs
+        # that do not use WRam.
+        include:
+          - { os: windows-2025, test: swap, attempt: 2 }
+          - { os: windows-2025, test: swap, attempt: 3 }
+          - { os: windows-2025, test: swap-tight, attempt: 2 }
+          - { os: windows-2025, test: swap-tight, attempt: 3 }
+          - { os: windows-2025, test: baseline, attempt: 1 }
+          - { os: windows-2025, test: baseline, attempt: 2 }
+          - { os: windows-2025, test: baseline, attempt: 3 }
+          - { os: windows-2025, test: baseline, attempt: 4 }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5

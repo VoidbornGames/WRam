@@ -123,12 +123,22 @@ static int swap_test(uint64_t mb, int seconds)
     std::atomic<ULONGLONG> until{0};
     std::atomic<unsigned> filled{0};
     // Shows whether the machine is slow or stuck, and where.
-    std::thread([] { for (;;) { Sleep(20000); printf("--- still running, %llu checks\n", g_checked.load()); print_status(); } }).detach();
+    static std::atomic<uint64_t> written{0};
+    std::thread([=] {
+        for (;;) {
+            bool filling = written < pages;
+            Sleep(filling ? 5000 : 30000);
+            MEMORYSTATUSEX now = {sizeof(now)};
+            GlobalMemoryStatusEx(&now);
+            printf("--- %llu of %llu MB filled, %llu checks, %llu MB RAM free\n", written.load() / 256, mb, g_checked.load(), now.ullAvailPhys >> 20);
+            print_status();
+        }
+    }).detach();
     std::vector<std::thread> t;
     for (unsigned w = 0; w < n; w++)
         t.emplace_back([&, w] {
             uint64_t first = w * each, count = w == n - 1 ? pages - first : each, s = w + 77;
-            for (uint64_t i = first; i < first + count; i++) { gen[i] = 1; fill(mem + i * 512, i, 1); }
+            for (uint64_t i = first; i < first + count; i++) { gen[i] = 1; fill(mem + i * 512, i, 1); written++; }
             if (++filled == n) { until = GetTickCount64() + seconds * 1000ull; printf("swap: filled\n"); print_status(); }
             while (!until) Sleep(10);
             while (GetTickCount64() < until) { // random runs: verify, and rewrite a third
@@ -146,8 +156,37 @@ static int swap_test(uint64_t mb, int seconds)
     return 0;
 }
 
+// Adds an ordinary pagefile next to the existing one, for a run without WRam.
+static int add_pagefile(uint64_t mb)
+{
+    auto files = page_files();
+    if (files.empty() || files[0].name.size() < 7) die(0, L"no pagefile to copy the drive from");
+    std::wstring path = files[0].name.substr(0, 6) + L"\\wramtest-pagefile.sys";
+
+    HANDLE t;
+    TOKEN_PRIVILEGES tp = {1, {{{0}, SE_PRIVILEGE_ENABLED}}};
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &t) ||
+        !LookupPrivilegeValueW(nullptr, L"SeCreatePagefilePrivilege", &tp.Privileges[0].Luid) ||
+        !AdjustTokenPrivileges(t, FALSE, &tp, 0, nullptr, nullptr)) die(GetLastError(), L"privilege");
+    CloseHandle(t);
+
+    typedef NTSTATUS(NTAPI * Create)(UNICODE_STRING *, LARGE_INTEGER *, LARGE_INTEGER *, ULONG);
+    auto fn = (Create)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreatePagingFile");
+    if (!fn) die(0, L"NtCreatePagingFile not found");
+    UNICODE_STRING us;
+    RtlInitUnicodeString(&us, path.c_str());
+    LARGE_INTEGER size, max;
+    size.QuadPart = (LONGLONG)(mb << 20);
+    max = size;
+    NTSTATUS st = fn(&us, &size, &max, 0);
+    if (st < 0) die(RtlNtStatusToDosError(st), L"cannot create %ls", path.c_str());
+    print_status();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "pagefile")) return add_pagefile(strtoull(argv[2], nullptr, 10));
     if (argc == 3 && !strcmp(argv[1], "raw")) return raw(atoi(argv[2]));
     if (argc == 4 && !strcmp(argv[1], "swap")) return swap_test(strtoull(argv[2], nullptr, 10), atoi(argv[3]));
     printf("usage: wramtest raw SECONDS | swap MB SECONDS\n");

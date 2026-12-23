@@ -188,7 +188,8 @@ void print_status()
             wprintf(L"SSD overflow:     %.1f MB in use of %.0f, %lld page reads, %lld page writes, %lld errors\n",
                     mb(s.pages_disk * 4096), mb(s.disk_bytes), s.disk_reads, s.disk_writes, s.err_disk);
         else
-            wprintf(L"SSD overflow:     none, %lld writes refused for lack of RAM\n", s.err_nomem);
+            wprintf(L"SSD overflow:     none\n");
+        wprintf(L"RAM ran out:      %lld times\n", s.err_nomem);
     }
     for (auto &p : page_files())
         wprintf(L"Pagefile:         %ls  %.0f MB, %.0f in use, %.0f peak\n", p.name.c_str(), mb(p.total), mb(p.used), mb(p.peak));

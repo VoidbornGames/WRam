@@ -10,10 +10,11 @@ What does not fit in RAM overflows to a file on a drive you choose.
 
 > **Status: experimental, not ready for a PC you rely on.** WRam is a test-signed
 > kernel driver, tested only on Windows Server virtual machines. It has not been
-> tested on Windows 10 or 11, or on physical hardware. An early version froze
-> Windows when it ran out of room; the overflow file was added to fix that. Check
-> that [CI](https://github.com/VoidbornGames/WRam/actions) is green before using
-> a build.
+> tested on Windows 10 or 11, or on physical hardware.
+>
+> **Known problem:** in some CI runs on Windows Server 2025, the machine freezes
+> when memory fills up. The cause is being investigated. No test has found
+> corrupted data.
 
 ## Measured result
 
