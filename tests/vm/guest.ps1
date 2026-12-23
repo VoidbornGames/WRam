@@ -32,11 +32,11 @@ function Next([string]$phase, [string]$how) {
     else { shutdown.exe /s /hybrid /f /t 3 } # what the Start menu does by default
     exit 0
 }
-Add-Type -Namespace W -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong t);'
 function Get-AwakeSeconds { $t = [uint64]0; [void][W.Clock]::QueryUnbiasedInterruptTime([ref]$t); $t / 1e7 }
 
 # Hibernates and returns whether the machine was really switched off.
 function Invoke-Hibernation {
+    Add-Type -Namespace W -Name Clock -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryUnbiasedInterruptTime(out ulong t);'
     Get-Item C:\hiberfil.sys -Force -ErrorAction SilentlyContinue | ForEach-Object { Say "hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
     Say (& "$base\wramctl.exe" status 2>&1 | Out-String)
     Say 'HIBERNATING'
@@ -66,8 +66,8 @@ function Wait-Swap {
 }
 
 $phase = if (Test-Path $phaseFile) { (Get-Content $phaseFile).Trim() } else { 'prepare' }
-$ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 Say "##### phase $phase"
+$ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
 
 # A crash between phases would otherwise look like a normal restart.
 $crash = Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting' } -ErrorAction SilentlyContinue

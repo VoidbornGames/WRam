@@ -14,13 +14,20 @@ import time
 
 TOTAL_MINUTES = 100
 SILENT_MINUTES = 30  # a swamped guest can be quiet for long, but not this long
+INSTALL_MINUTES = 15  # normally 3 to 5; after that, start over once
 
 iso, payload, work = (os.path.abspath(p) for p in sys.argv[1:4])
 os.makedirs(f"{work}/screens", exist_ok=True)
 disk, seed, serial, qmp = (f"{work}/{n}" for n in ("disk.qcow2", "seed.iso", "serial.log", "qmp.sock"))
 subprocess.run(["genisoimage", "-quiet", "-J", "-r", "-V", "WRAM", "-o", seed, payload], check=True)
-subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, "48G"], check=True)
 open(serial, "w").close()
+
+
+def blank_disk():
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, "48G"], check=True)
+
+
+blank_disk()
 
 command = [
     "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host,hv_relaxed,hv_vapic,hv_time,hv_spinlocks=0x1fff",
@@ -50,8 +57,18 @@ def screenshot(name):
         print(f"[host] no screenshot: {e}", flush=True)
 
 
+def show_screen():
+    """Prints the text on the VM's screen, to tell what a silent guest is doing."""
+    screenshot("latest")
+    time.sleep(1)
+    r = subprocess.run(["tesseract", f"{work}/screens/latest.png", "-"], capture_output=True, text=True)
+    lines = [line for line in r.stdout.splitlines() if line.strip()]
+    print("[host] on the screen: " + (" / ".join(lines)[:1500] or "(no text)"), flush=True)
+
+
 start = last_output = time.time()
 log, printed, boots, result = "", 0, 0, None
+last_look, reinstalled = start, False
 vm = None
 while result is None:
     if vm is None or vm.poll() is not None:
@@ -84,6 +101,17 @@ while result is None:
         result = f"not finished after {TOTAL_MINUTES} minutes"
     elif time.time() - last_output > SILENT_MINUTES * 60:
         result = f"no output for {SILENT_MINUTES} minutes"
+    if time.time() - max(last_output, last_look) > 4 * 60:
+        last_look = time.time()
+        show_screen()
+    if not log and not reinstalled and time.time() - start > INSTALL_MINUTES * 60:
+        print("[host] Windows did not come up; installing it again", flush=True)
+        reinstalled = True
+        vm.kill()
+        vm.wait()
+        vm, boots = None, 0
+        blank_disk()
+        continue
     if result or int(time.time() - start) % 120 < 5:
         screenshot(f"{int(time.time() - start) // 60:03d}min")
 
