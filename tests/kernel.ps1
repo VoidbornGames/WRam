@@ -27,7 +27,7 @@ try {
     }
     Step 'trust the test certificate' {
         foreach ($store in 'Root', 'TrustedPublisher') {
-            Import-Certificate "$Package\wram-test.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+            Import-Certificate -FilePath "$Package\wram-test.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
         }
     }
     if ($Test -eq 'raw') {

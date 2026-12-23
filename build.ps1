@@ -67,7 +67,7 @@ try {
     $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=WRam test signing (not for production)' `
         -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(5)
     try {
-        Export-Certificate $cert -FilePath "$pkg\wram-test.cer" | Out-Null
+        Export-Certificate -Cert $cert -FilePath "$pkg\wram-test.cer" | Out-Null
         $sign = 'sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint
         Invoke-Tool "$bin\signtool.exe" ($sign + "$pkg\wram.sys")
         Invoke-Tool "$bin86\inf2cat.exe" @("/driver:$pkg", '/os:10_VB_X64', '/uselocaltime')
