@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force $obj, "$out\wram", "$out\tests" | Out-Null
 
 function Invoke-Tool([string]$exe, [string[]]$arguments) {
     Write-Host "> $(Split-Path $exe -Leaf) $arguments"
-    & $exe @arguments | Out-Host
+    & $exe @arguments | ForEach-Object { Write-Host $_ } # unlike Out-Host, this can be captured
     if ($LASTEXITCODE) { throw "$(Split-Path $exe -Leaf) failed with exit code $LASTEXITCODE" }
 }
 

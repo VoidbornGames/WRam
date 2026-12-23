@@ -368,7 +368,7 @@ static NTSTATUS attach(Adapter *a, const WRAM_ATTACH *req)
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
     FILE_END_OF_FILE_INFORMATION eof;
-    PFILE_OBJECT file;
+    PFILE_OBJECT file = NULL;
     HANDLE h;
     NTSTATUS st;
 
