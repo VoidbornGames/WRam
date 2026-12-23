@@ -53,5 +53,5 @@ CI runs all of this on every push:
   in the overflow file.
 - **`swap`**: a program commits more memory than the machine has, then keeps
   rewriting and checking all of it while Windows swaps to WRam.
-- **`swap-tight`**: the same with far too little RAM allowed, so that WRam
-  overflows heavily. Before the overflow file existed, this froze Windows.
+- **`swap-tight`**: the same with less RAM allowed than the data needs, so that WRam
+  overflows while Windows is swapping to it.

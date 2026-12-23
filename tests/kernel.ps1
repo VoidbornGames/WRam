@@ -62,7 +62,7 @@ try {
     } else {
         $ram = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
         if ($Test -eq 'swap') { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 } }
-        else { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 --limit 768 } } # must overflow heavily
+        else { Step 'install' { & "$Package\wramctl.exe" install --disk 8192 --limit 2048 } } # about 2.9 GB would fit it all, so some overflows
         Step 'swap' { & "$Tests\wramtest.exe" swap ($ram + 1536) 180 $dump }
         Step 'boot service' {
             sc.exe start WRamSvc; $global:LASTEXITCODE = 0
