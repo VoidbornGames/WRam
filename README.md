@@ -12,9 +12,10 @@ What does not fit in RAM overflows to a file on a drive you choose.
 > kernel driver, tested only on Windows Server virtual machines. It has not been
 > tested on Windows 10 or 11, or on physical hardware.
 >
-> **Known problem:** in some CI runs on Windows Server 2025, the machine freezes
-> when memory fills up. The cause is being investigated. No test has found
-> corrupted data.
+> **Slow drives:** if programs actively use far more memory than you have, Windows
+> can become unresponsive for many minutes while it swaps to a slow drive. CI
+> machines did this with and without WRam. WRam reduces such swapping but cannot
+> prevent it. Put the overflow file on an SSD.
 
 ## Measured result
 
