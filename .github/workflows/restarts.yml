@@ -1,0 +1,76 @@
+# Restarts Windows 10 again and again under memory pressure, with and without
+# WRam. Runs on request, or for a commit with "[restarts]" in its message.
+name: Restarts
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restarts
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[restarts]')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          .\build.ps1
+          Copy-Item out\tests\wramtest.exe out\wram
+      - uses: actions/upload-artifact@v5
+        with:
+          name: payload
+          path: out/wram
+          if-no-files-found: error
+
+  restarts:
+    name: ${{ matrix.mode }} (${{ matrix.copy }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: wram, copy: 1 }
+          - { mode: wram, copy: 2 }
+          - { mode: wram, copy: 3 }
+          - { mode: plain, copy: 1 }
+          - { mode: plain, copy: 2 }
+    env:
+      ISO_URL: https://software-download.microsoft.com/download/pr/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso
+      ISO_SHA256: e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: payload, path: payload }
+      - name: Prepare the host
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage tesseract-ocr
+          sudo chmod 666 /dev/kvm
+      - uses: actions/cache/restore@v4
+        id: iso
+        with:
+          path: windows.iso
+          key: windows-iso-${{ env.ISO_SHA256 }}
+      - name: Download Windows from Microsoft
+        if: steps.iso.outputs.cache-hit != 'true'
+        run: curl -fsSL --retry 5 --retry-all-errors -o windows.iso "$ISO_URL"
+      - run: echo "$ISO_SHA256  windows.iso" | sha256sum -c
+      - name: Restart Windows again and again
+        run: |
+          cp tests/vm/autounattend.xml payload/
+          cp tests/vm/restart-guest.ps1 payload/guest.ps1
+          echo "${{ matrix.mode }}" > payload/mode.txt
+          grep -m1 'model name' /proc/cpuinfo
+          python3 tests/vm/restart.py windows.iso payload work
