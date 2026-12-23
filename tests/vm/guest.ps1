@@ -120,12 +120,15 @@ switch ($phase) {
         Start-Sleep 20
         Say 'HIBERNATING'
         $before = Get-Date
-        shutdown.exe /h
+        shutdown.exe /h 2>&1 | ForEach-Object { Say "shutdown /h: $_" }
         Start-Sleep 60 # the machine is switched off somewhere in here
         Say "resumed; the clock moved on by $([int]((Get-Date) - $before).TotalSeconds) s"
-        if (-not (Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 42; StartTime = $before } -ErrorAction SilentlyContinue)) {
-            Say (powercfg /a | Out-String); Fail 'Windows did not hibernate'
-        }
+        # What Windows has to say about it. run.py checks the power-off itself.
+        Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $before } -ErrorAction SilentlyContinue |
+            Where-Object ProviderName -Match 'Power|volmgr|storport|disk|Ntfs|wram' | Sort-Object TimeCreated |
+            ForEach-Object { Say "  $($_.ProviderName) $($_.Id): $($_.Message -replace '\s+', ' ')" }
+        Get-Item C:\hiberfil.sys -Force -ErrorAction SilentlyContinue | ForEach-Object { Say "  hiberfil.sys: $([int]($_.Length / 1MB)) MB" }
+        Say 'RESUMED'
         $p.WaitForExit()
         (Get-Content $out -Tail 14) + (Get-Content "$base\swap.err") | ForEach-Object { Say $_ }
         if ($p.ExitCode) { Fail "the swap test failed after resuming, exit code $($p.ExitCode)" }

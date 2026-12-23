@@ -71,7 +71,12 @@ while result is None:
         sys.stdout.write(log[printed:])
         sys.stdout.flush()
         printed, last_output = len(log), time.time()
-    if "VM-PASS" in log:
+    # Each of these must have switched the machine off, or it proved nothing.
+    if "RESUMED" in log and boots < 2:
+        result = "Windows went on without hibernating"
+    elif "##### phase fast-startup" in log and boots < 3:
+        result = "the Fast Startup shutdown did not switch the VM off"
+    elif "VM-PASS" in log:
         result = ""
     elif "VM-FAIL" in log:
         result = log[log.index("VM-FAIL"):].splitlines()[0]
