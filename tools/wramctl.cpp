@@ -145,7 +145,9 @@ static std::wstring overflow_drive() // "E:", or "" if not configured
 {
     wchar_t v[8] = L"";
     DWORD n = sizeof(v);
-    return RegGetValueW(HKEY_LOCAL_MACHINE, SVC_KEY, L"OverflowDrive", RRF_RT_REG_SZ, nullptr, v, &n) ? L"" : v;
+    // Not under SVC_KEY: that is deleted with the service, one reboot before the
+    // file itself can be.
+    return RegGetValueW(HKEY_LOCAL_MACHINE, DRV_KEY, L"OverflowDrive", RRF_RT_REG_SZ, nullptr, v, &n) ? L"" : v;
 }
 
 static std::wstring overflow_file(const std::wstring &drive) { return drive + L"\\wram-overflow.sys"; }
@@ -470,7 +472,7 @@ static void cmd_install(Options o)
     if (GetFileAttributesW(overflow_file(o.overflow).c_str()) == INVALID_FILE_ATTRIBUTES &&
         (avail.QuadPart >> 20) < (uint64_t)o.disk + 2048)
         die(0, L"%ls needs %lu MB free for the overflow file, plus 2 GB to spare", o.overflow.c_str(), o.disk);
-    LSTATUS re = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SVC_KEY, L"OverflowDrive", REG_SZ, o.overflow.c_str(),
+    LSTATUS re = RegSetKeyValueW(HKEY_LOCAL_MACHINE, DRV_KEY, L"OverflowDrive", REG_SZ, o.overflow.c_str(),
                                  (DWORD)(o.overflow.size() + 1) * sizeof(wchar_t));
     if (re) die(re, L"cannot save the settings");
 
@@ -479,6 +481,10 @@ static void cmd_install(Options o)
     set_dword(DRV_KEY, WRAM_REG_RESERVE_MB, o.reserve);
 
     if (each_device([](HDEVINFO, SP_DEVINFO_DATA &) {})) {
+        if (!o.no_swap) {
+            set_dword(SVC_KEY, L"Lite", 0);
+            install_service();
+        }
         wprintf(L"WRam is already installed. The new settings (%lu MB disk, %lu MB limit) apply after a reboot.\n", o.disk, o.limit);
         return;
     }
@@ -534,8 +540,8 @@ static void cmd_uninstall()
                 L"reboot, then run \"wramctl uninstall\" again to remove the driver.\n");
         ExitProcess(ERROR_SUCCESS_REBOOT_REQUIRED);
     }
-    bool reboot = remove_devices();
     std::wstring drive = overflow_drive();
+    bool reboot = remove_devices();
     if (!drive.empty() && !DeleteFileW(overflow_file(drive).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
         wprintf(L"Delete %ls yourself after a reboot.\n", overflow_file(drive).c_str());
     wprintf(reboot ? L"Removed; reboot to finish.\n" : L"Removed.\n");

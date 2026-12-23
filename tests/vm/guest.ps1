@@ -73,8 +73,11 @@ switch ($phase) {
             certutil -f -addstore Root "$base\wram-test.cer" | Select-Object -Last 1
             certutil -f -addstore TrustedPublisher "$base\wram-test.cer" | Select-Object -Last 1
         }
-        Say '=== turn off native memory compression'
-        Disable-MMAgent -MemoryCompression
+        Run 'turn off native memory compression' {
+            Get-Service SysMain | ForEach-Object { "SysMain: $($_.Status), $($_.StartType)" }
+            Disable-MMAgent -MemoryCompression
+            Get-MMAgent | Out-String
+        }
         # Settings take effect at the restart; verifier answers 2 to say so.
         Say '=== full Driver Verifier'
         verifier /standard /driver wram.sys | ForEach-Object { Say "$_" }
@@ -84,6 +87,7 @@ switch ($phase) {
         Say "native memory compression: $((Get-MMAgent).MemoryCompression)"
         Run 'install, little RAM allowed' { & "$base\wramctl.exe" install --no-swap --disk 1024 --limit 256 }
         Run 'raw I/O under Driver Verifier' { & "$base\wramtest.exe" raw 60 }
+        Run 'add the boot service' { & "$base\wramctl.exe" install --disk 1024 --limit 256 }
         Run 'start swap' { & "$base\wramctl.exe" start }
         Run 'swap under Driver Verifier' { & "$base\wramtest.exe" swap ($ram + 512) 60 }
         Say '=== what Driver Verifier saw'
@@ -94,6 +98,7 @@ switch ($phase) {
     }
     'boot' {
         Wait-Swap
+        Say "native memory compression: $((Get-MMAgent).MemoryCompression)"
         verifier /reset | Out-Null
         # From here on, the setup a real PC would have.
         Run 'change the size' { & "$base\wramctl.exe" install --disk 3072 --limit 1536 }
