@@ -109,7 +109,17 @@ switch ($phase) {
             certutil -f -addstore Root "$base\wram-test.cer" | Select-Object -Last 1
             certutil -f -addstore TrustedPublisher "$base\wram-test.cer" | Select-Object -Last 1
         }
+        # quick.txt: only install and uninstall.
+        if (Test-Path "$base\quick.txt") { Next 'quick' 'restart' }
         Next 'compression' 'restart'
+    }
+    'quick' {
+        if (-not (Test-HibernationOn)) { Fail 'expected hibernation to be on before installing' }
+        Run 'install' { & "$base\wramctl.exe" install --disk 3072 --limit 1536 }
+        if (Test-HibernationOn) { Fail 'installing did not turn hibernation off' }
+        Run 'swap' { & "$base\wramtest.exe" swap ($ram + 512) 20 }
+        Run 'uninstall must refuse while swap is live' { & "$base\wramctl.exe" uninstall } 3010
+        Next 'uninstall' 'restart'
     }
     'compression' {
         $tries = "$base\compression-tries.txt"

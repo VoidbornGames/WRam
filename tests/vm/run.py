@@ -31,7 +31,10 @@ blank_disk()
 
 command = [
     "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host,hv_relaxed,hv_vapic,hv_time,hv_spinlocks=0x1fff",
-    "-smp", "4,sockets=1,cores=4", "-m", "6144", "-rtc", "base=localtime", "-nic", "none", "-vga", "std", "-display", "none",
+    # One CPU: with more, this Windows sometimes hangs while starting them, on
+    # GitHub's AMD machines, with or without WRam (see restart.py). The Server
+    # jobs cover running on several CPUs.
+    "-smp", "1", "-m", "6144", "-rtc", "base=localtime", "-nic", "none", "-vga", "std", "-display", "none",
     "-global", "ICH9-LPC.disable_s3=0", "-global", "ICH9-LPC.disable_s4=0",
     "-drive", f"file={disk},if=none,id=disk,format=qcow2,cache=unsafe,discard=unmap", "-device", "ide-hd,drive=disk,bus=ide.0,bootindex=1",
     "-drive", f"file={iso},if=none,id=win,media=cdrom,readonly=on", "-device", "ide-cd,drive=win,bus=ide.1,bootindex=2",

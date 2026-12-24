@@ -151,8 +151,11 @@ jobs:
           path: windows.iso
           key: windows-iso-${{ env.ISO_SHA256 }}
       - name: Install Windows and test WRam in it
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           cp tests/vm/guest.ps1 tests/vm/autounattend.xml payload/
+          case "$MESSAGE" in *"[uninstall only]"*) touch payload/quick.txt ;; esac
           python3 tests/vm/run.py windows.iso payload work
       - uses: actions/upload-artifact@v5
         if: always()
